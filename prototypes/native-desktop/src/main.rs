@@ -4,6 +4,7 @@ mod document;
 mod terminal;
 mod workspace;
 
+use arc_workspace::assistant::Assistant;
 use document::Document;
 use eframe::egui::{self, Color32, RichText, TextEdit};
 use similar::{ChangeTag, TextDiff};
@@ -25,6 +26,8 @@ struct ArcDesktop {
     repositories: Vec<PathBuf>,
     branch_status: Option<String>,
     terminal_focused: bool,
+    launch_assistant: Option<Assistant>,
+    model: String,
     message: Option<String>,
     diff: Vec<(ChangeTag, String)>,
 }
@@ -46,6 +49,8 @@ impl ArcDesktop {
             repositories: Vec::new(),
             branch_status: None,
             terminal_focused: false,
+            launch_assistant: None,
+            model: String::new(),
             message: None,
             diff: Vec::new(),
         }
@@ -140,27 +145,66 @@ impl ArcDesktop {
     fn show_terminal(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.strong("Terminal");
-            if self.terminals.contains_key(&self.project) {
+            if let Some(terminal) = self.terminals.get(&self.project) {
+                ui.label(&terminal.label);
                 ui.label("F6 to leave terminal focus");
+                if ui.button("Stop session").clicked() {
+                    self.terminals.remove(&self.project);
+                }
+                return;
             }
-            if !self.terminals.contains_key(&self.project)
-                && ui
-                    .add_enabled(
-                        self.terminals.len() < MAX_OPEN_TERMINALS,
-                        egui::Button::new("Start shell"),
-                    )
-                    .on_disabled_hover_text("Stop a shell in another repository to open one here.")
-                    .clicked()
+
+            egui::ComboBox::from_id_salt("terminal-provider")
+                .selected_text(match self.launch_assistant {
+                    None => "Shell",
+                    Some(Assistant::Codex) => "Codex",
+                    Some(Assistant::ClaudeCode) => "Claude Code",
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.launch_assistant, None, "Shell");
+                    ui.selectable_value(
+                        &mut self.launch_assistant,
+                        Some(Assistant::Codex),
+                        "Codex",
+                    );
+                    ui.selectable_value(
+                        &mut self.launch_assistant,
+                        Some(Assistant::ClaudeCode),
+                        "Claude Code",
+                    );
+                });
+            if self.launch_assistant.is_some() {
+                ui.label("Model");
+                ui.add(
+                    TextEdit::singleline(&mut self.model)
+                        .hint_text("Provider default")
+                        .desired_width(155.0),
+                );
+            }
+            if ui
+                .add_enabled(
+                    self.terminals.len() < MAX_OPEN_TERMINALS,
+                    egui::Button::new("Start session"),
+                )
+                .on_disabled_hover_text("Stop a session in another repository to open one here.")
+                .clicked()
             {
-                match Terminal::start(&self.project, ui.ctx().clone()) {
+                let model = self.model.trim();
+                let model = (!model.is_empty()).then_some(model);
+                let context = ui.ctx().clone();
+                let result = match self.launch_assistant {
+                    None => Terminal::start(&self.project, context),
+                    Some(assistant) => {
+                        Terminal::start_agent(assistant, &self.project, model, context)
+                    }
+                };
+                match result {
                     Ok(terminal) => {
                         self.terminals.insert(self.project.clone(), terminal);
+                        self.message = None;
                     }
                     Err(error) => self.message = Some(error),
                 }
-            }
-            if self.terminals.contains_key(&self.project) && ui.button("Stop shell").clicked() {
-                self.terminals.remove(&self.project);
             }
         });
         self.terminal_focused = false;
