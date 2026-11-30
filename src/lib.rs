@@ -86,4 +86,5 @@ mod tests {
 }
 
 pub mod git;
+pub mod integrations;
 pub mod prometheus;
