@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod document;
+mod home;
 mod terminal;
 mod workspace;
 
@@ -28,6 +29,9 @@ struct ArcDesktop {
     terminal_focused: bool,
     launch_assistant: Option<Assistant>,
     model: String,
+    show_home: bool,
+    activity: Option<[u32; 84]>,
+    calendar_selection: usize,
     message: Option<String>,
     diff: Vec<(ChangeTag, String)>,
 }
@@ -51,6 +55,9 @@ impl ArcDesktop {
             terminal_focused: false,
             launch_assistant: None,
             model: String::new(),
+            show_home: true,
+            activity: None,
+            calendar_selection: 83,
             message: None,
             diff: Vec::new(),
         }
@@ -120,6 +127,7 @@ impl ArcDesktop {
                             Some(status_label(status.branch.as_deref(), status.dirty));
                     }
                 }
+                Ok(WorkspaceEvent::Activity(counts)) => self.activity = Some(*counts),
                 Err(message) => self.message = Some(message),
             }
         }
@@ -201,7 +209,9 @@ impl ArcDesktop {
                 match result {
                     Ok(terminal) => {
                         self.terminals.insert(self.project.clone(), terminal);
-                        self.message = None;
+                        self.message = self
+                            .launch_assistant
+                            .and_then(|assistant| self.workspace.record_assistant(assistant).err());
                     }
                     Err(error) => self.message = Some(error),
                 }
@@ -285,6 +295,9 @@ impl eframe::App for ArcDesktop {
             ui.horizontal(|ui| {
                 ui.heading("Arc");
                 ui.separator();
+                ui.selectable_value(&mut self.show_home, true, "Home");
+                ui.selectable_value(&mut self.show_home, false, "Review");
+                ui.separator();
                 let mut selected = None;
                 egui::ComboBox::from_id_salt("repositories")
                     .selected_text(self.project.display().to_string())
@@ -338,6 +351,9 @@ impl eframe::App for ArcDesktop {
                 );
                 if ui.button("Open").clicked() {
                     self.open();
+                    if self.document.is_some() {
+                        self.show_home = false;
+                    }
                 }
                 let dirty = self.document.as_ref().is_some_and(Document::dirty);
                 if ui.add_enabled(dirty, egui::Button::new("Save")).clicked() {
@@ -358,7 +374,14 @@ impl eframe::App for ArcDesktop {
         };
         terminal_panel.show_inside(ui, |ui| self.show_terminal(ui));
         egui::CentralPanel::default().show_inside(ui, |ui| {
-            if let Some(document) = &mut self.document {
+            if self.show_home {
+                home::show(
+                    ui,
+                    &self.repositories,
+                    self.activity.as_ref(),
+                    &mut self.calendar_selection,
+                );
+            } else if let Some(document) = &mut self.document {
                 let mut changed = false;
                 ui.columns(2, |panes| {
                     panes[0].strong(
