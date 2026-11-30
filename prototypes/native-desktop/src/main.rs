@@ -17,6 +17,8 @@ use workspace::{Workspace, WorkspaceEvent};
 const MAX_OPEN_TERMINALS: usize = 4;
 
 struct ArcDesktop {
+    confirm_close: bool,
+    close_approved: bool,
     path: String,
     project: PathBuf,
     document: Option<Document>,
@@ -40,6 +42,8 @@ impl ArcDesktop {
         visuals.selection.bg_fill = Color32::from_rgb(48, 70, 91);
         context.set_visuals(visuals);
         Self {
+            confirm_close: false,
+            close_approved: false,
             path: String::new(),
             project: std::env::current_dir().unwrap_or_default(),
             document: None,
@@ -89,6 +93,46 @@ impl ArcDesktop {
     fn save(&mut self) {
         if let Some(document) = self.document.as_mut().filter(|document| document.dirty()) {
             self.message = document.save().err().map(|error| error.to_string());
+        }
+    }
+
+    fn handle_window_close(&mut self, context: &egui::Context) {
+        if context.input(|input| input.viewport().close_requested())
+            && !self.close_approved
+            && self.document.as_ref().is_some_and(Document::dirty)
+        {
+            context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.confirm_close = true;
+        }
+        if !self.confirm_close {
+            return;
+        }
+
+        let modal = egui::Modal::new(egui::Id::new("unsaved-close")).show(context, |ui| {
+            ui.heading("Unsaved changes");
+            ui.label("Save your changes before closing Arc?");
+            if let Some(message) = &self.message {
+                ui.colored_label(Color32::from_rgb(247, 170, 141), message);
+            }
+            ui.horizontal(|ui| {
+                if ui.button("Cancel").clicked() {
+                    self.confirm_close = false;
+                }
+                if ui.button("Discard and close").clicked() {
+                    self.close_approved = true;
+                }
+                if ui.button("Save and close").clicked() {
+                    self.save();
+                    self.close_approved = !self.document.as_ref().is_some_and(Document::dirty);
+                }
+            });
+        });
+        if modal.should_close() {
+            self.confirm_close = false;
+        }
+        if self.close_approved {
+            self.confirm_close = false;
+            context.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
 
@@ -275,6 +319,7 @@ impl eframe::App for ArcDesktop {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.update_workspace();
         let context = ui.ctx().clone();
+        self.handle_window_close(&context);
         if !self.terminal_focused
             && context.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::S))
         {
