@@ -11,7 +11,7 @@ const COLUMNS: u16 = 100;
 pub struct Terminal {
     child: Option<Box<dyn Child + Send + Sync>>,
     input: mpsc::SyncSender<Vec<u8>>,
-    screen: Arc<Mutex<vt100::Parser>>,
+    screen: Arc<Mutex<vt100::Parser<CursorReports>>>,
     _master: Box<dyn portable_pty::MasterPty + Send>,
 }
 
@@ -41,7 +41,12 @@ impl Terminal {
             .map_err(|error| error.to_string())?;
         drop(pair.slave);
 
-        let screen = Arc::new(Mutex::new(vt100::Parser::new(ROWS, COLUMNS, 0)));
+        let screen = Arc::new(Mutex::new(vt100::Parser::new_with_callbacks(
+            ROWS,
+            COLUMNS,
+            0,
+            CursorReports::default(),
+        )));
         let (input, commands) = mpsc::sync_channel::<Vec<u8>>(8);
         let terminal = Self {
             child: Some(child),
@@ -64,6 +69,7 @@ impl Terminal {
             })
             .map_err(|error| error.to_string())?;
         let output = Arc::clone(&terminal.screen);
+        let replies = terminal.input.clone();
         thread::Builder::new()
             .name("terminal-reader".to_owned())
             .spawn(move || {
@@ -74,7 +80,11 @@ impl Terminal {
                     }
                     let Ok(mut parser) = output.lock() else { break };
                     parser.process(&bytes[..count]);
+                    let report = parser.callbacks_mut().pending.take();
                     drop(parser);
+                    if let Some(report) = report {
+                        let _ = replies.try_send(report);
+                    }
                     context.request_repaint();
                 }
             })
@@ -82,9 +92,10 @@ impl Terminal {
         Ok(terminal)
     }
 
-    pub fn send_line(&self, line: &str) -> Result<(), String> {
-        let mut bytes = line.as_bytes().to_vec();
-        bytes.push(b'\r');
+    pub fn send(&self, bytes: Vec<u8>) -> Result<(), String> {
+        if bytes.len() > 16 * 1024 {
+            return Err("Terminal input exceeds 16 KiB.".to_owned());
+        }
         self.input.try_send(bytes).map_err(|error| match error {
             mpsc::TrySendError::Full(_) => "The terminal input queue is full.".to_owned(),
             mpsc::TrySendError::Disconnected(_) => {
@@ -93,12 +104,139 @@ impl Terminal {
         })
     }
 
+    pub fn input(&self, events: &[egui::Event]) -> Result<(), String> {
+        let (application_cursor, bracketed_paste) = self
+            .screen
+            .lock()
+            .map(|parser| {
+                (
+                    parser.screen().application_cursor(),
+                    parser.screen().bracketed_paste(),
+                )
+            })
+            .unwrap_or_default();
+        let mut bytes = Vec::new();
+        for event in events {
+            match event {
+                egui::Event::Text(text) => bytes.extend_from_slice(text.as_bytes()),
+                egui::Event::Paste(text) => {
+                    if bracketed_paste {
+                        bytes.extend_from_slice(b"\x1b[200~");
+                    }
+                    bytes.extend_from_slice(text.as_bytes());
+                    if bracketed_paste {
+                        bytes.extend_from_slice(b"\x1b[201~");
+                    }
+                }
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } => {
+                    push_key(&mut bytes, *key, *modifiers, application_cursor);
+                }
+                _ => {}
+            }
+        }
+        if bytes.is_empty() {
+            Ok(())
+        } else {
+            self.send(bytes)
+        }
+    }
+
     pub fn screen(&self) -> String {
         self.screen
             .lock()
             .map(|parser| parser.screen().contents())
             .unwrap_or_default()
     }
+}
+
+#[derive(Default)]
+struct CursorReports {
+    pending: Option<Vec<u8>>,
+}
+
+impl vt100::Callbacks for CursorReports {
+    fn unhandled_csi(
+        &mut self,
+        screen: &mut vt100::Screen,
+        prefix: Option<u8>,
+        intermediate: Option<u8>,
+        params: &[&[u16]],
+        command: char,
+    ) {
+        // ConPTY inherits the terminal cursor and waits for this response at startup.
+        if command == 'n'
+            && intermediate.is_none()
+            && matches!(prefix, None | Some(b'?'))
+            && params == [&[6][..]]
+        {
+            let (row, column) = screen.cursor_position();
+            let prefix = if prefix.is_some() { "?" } else { "" };
+            self.pending = Some(format!("\x1b[{prefix}{};{}R", row + 1, column + 1).into_bytes());
+        }
+    }
+}
+
+fn push_key(
+    bytes: &mut Vec<u8>,
+    key: egui::Key,
+    modifiers: egui::Modifiers,
+    application_cursor: bool,
+) {
+    use egui::Key;
+    if modifiers.ctrl && !modifiers.alt {
+        let name = key.name().as_bytes();
+        if let [letter @ b'A'..=b'Z'] = name {
+            bytes.push(letter - b'A' + 1);
+            return;
+        }
+    }
+    let sequence: &[u8] = match key {
+        Key::Enter => b"\r",
+        Key::Tab if modifiers.shift => b"\x1b[Z",
+        Key::Tab => b"\t",
+        Key::Backspace => b"\x7f",
+        Key::Escape => b"\x1b",
+        Key::ArrowUp => {
+            if application_cursor {
+                b"\x1bOA"
+            } else {
+                b"\x1b[A"
+            }
+        }
+        Key::ArrowDown => {
+            if application_cursor {
+                b"\x1bOB"
+            } else {
+                b"\x1b[B"
+            }
+        }
+        Key::ArrowRight => {
+            if application_cursor {
+                b"\x1bOC"
+            } else {
+                b"\x1b[C"
+            }
+        }
+        Key::ArrowLeft => {
+            if application_cursor {
+                b"\x1bOD"
+            } else {
+                b"\x1b[D"
+            }
+        }
+        Key::Home => b"\x1b[H",
+        Key::End => b"\x1b[F",
+        Key::Delete => b"\x1b[3~",
+        Key::PageUp => b"\x1b[5~",
+        Key::PageDown => b"\x1b[6~",
+        _ => return,
+    };
+    bytes.extend_from_slice(sequence);
 }
 
 impl Drop for Terminal {
@@ -121,7 +259,7 @@ mod tests {
     fn shell_returns_command_output() {
         let directory = tempfile::tempdir().unwrap();
         let terminal = Terminal::start(directory.path(), egui::Context::default()).unwrap();
-        terminal.send_line("echo ARC_PTY_READY").unwrap();
+        terminal.send(b"echo ARC_PTY_READY\r".to_vec()).unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline {
             if terminal
@@ -134,5 +272,26 @@ mod tests {
             thread::sleep(Duration::from_millis(20));
         }
         panic!("The shell did not return PTY output: {}", terminal.screen());
+    }
+
+    #[test]
+    fn encodes_application_keys_and_control_input() {
+        let mut bytes = Vec::new();
+        push_key(&mut bytes, egui::Key::ArrowUp, egui::Modifiers::NONE, true);
+        push_key(&mut bytes, egui::Key::C, egui::Modifiers::CTRL, false);
+        push_key(&mut bytes, egui::Key::Enter, egui::Modifiers::NONE, false);
+        assert_eq!(bytes, b"\x1bOA\x03\r");
+    }
+
+    #[test]
+    fn answers_the_conpty_cursor_query() {
+        let mut parser = vt100::Parser::new_with_callbacks(16, 100, 0, CursorReports::default());
+        parser.process(b"abc\x1b[6");
+        assert!(parser.callbacks().pending.is_none());
+        parser.process(b"n");
+        assert_eq!(
+            parser.callbacks().pending.as_deref(),
+            Some(&b"\x1b[1;4R"[..])
+        );
     }
 }

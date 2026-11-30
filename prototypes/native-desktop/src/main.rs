@@ -15,7 +15,7 @@ struct ArcDesktop {
     project: PathBuf,
     document: Option<Document>,
     terminal: Option<Terminal>,
-    command: String,
+    terminal_focused: bool,
     message: Option<String>,
     diff: Vec<(ChangeTag, String)>,
 }
@@ -32,7 +32,7 @@ impl ArcDesktop {
             project: std::env::current_dir().unwrap_or_default(),
             document: None,
             terminal: None,
-            command: String::new(),
+            terminal_focused: false,
             message: None,
             diff: Vec::new(),
         }
@@ -77,6 +77,9 @@ impl ArcDesktop {
     fn show_terminal(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.strong("Terminal");
+            if self.terminal.is_some() {
+                ui.label("F6 to leave terminal focus");
+            }
             if self.terminal.is_none() && ui.button("Start shell").clicked() {
                 match Terminal::start(&self.project, ui.ctx().clone()) {
                     Ok(terminal) => self.terminal = Some(terminal),
@@ -87,22 +90,51 @@ impl ArcDesktop {
                 self.terminal = None;
             }
         });
-        if let Some(terminal) = self.terminal.as_mut() {
+        self.terminal_focused = false;
+        if let Some(terminal) = self.terminal.as_ref() {
             egui::ScrollArea::both()
                 .id_salt("terminal-output")
                 .max_height(158.0)
                 .show(ui, |ui| {
-                    ui.label(RichText::new(terminal.screen()).monospace());
+                    let screen = terminal.screen();
+                    let response = ui.add_sized(
+                        [ui.available_width(), 140.0],
+                        egui::Label::new(RichText::new(screen).monospace())
+                            .sense(egui::Sense::click()),
+                    );
+                    if response.clicked() {
+                        response.request_focus();
+                    }
+                    self.terminal_focused = response.has_focus();
+                    if self.terminal_focused {
+                        ui.memory_mut(|memory| {
+                            memory.set_focus_lock_filter(
+                                response.id,
+                                egui::EventFilter {
+                                    tab: true,
+                                    horizontal_arrows: true,
+                                    vertical_arrows: true,
+                                    escape: true,
+                                },
+                            );
+                        });
+                        ui.painter().rect_stroke(
+                            response.rect,
+                            3,
+                            egui::Stroke::new(1.0_f32, Color32::from_rgb(138, 183, 230)),
+                            egui::StrokeKind::Inside,
+                        );
+                        if ui.input(|input| input.key_pressed(egui::Key::F6)) {
+                            response.surrender_focus();
+                            self.terminal_focused = false;
+                            return;
+                        }
+                        let result = ui.input(|input| terminal.input(&input.events));
+                        if let Err(error) = result {
+                            self.message = Some(error);
+                        }
+                    }
                 });
-            let input = ui.add(TextEdit::singleline(&mut self.command).hint_text("Shell input"));
-            let enter = ui.input(|input| input.key_pressed(egui::Key::Enter));
-            if ui.button("Send").clicked() || (input.lost_focus() && enter) {
-                match terminal.send_line(&self.command) {
-                    Ok(()) => self.command.clear(),
-                    Err(error) => self.message = Some(error.to_string()),
-                }
-                input.request_focus();
-            }
         }
     }
 }
@@ -110,7 +142,9 @@ impl ArcDesktop {
 impl eframe::App for ArcDesktop {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let context = ui.ctx().clone();
-        if context.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
+        if !self.terminal_focused
+            && context.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::S))
+        {
             self.save();
         }
         egui::Panel::top("workspace").show_inside(ui, |ui| {
