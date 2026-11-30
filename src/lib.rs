@@ -1,6 +1,7 @@
 pub mod storage;
 
 use std::path::{Path, PathBuf};
+pub mod observability;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum WorkItemError {
