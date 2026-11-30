@@ -29,7 +29,7 @@ pub fn inspect(directory: &Path) -> io::Result<RepositoryStatus> {
 }
 
 fn git(directory: &Path, arguments: &[&str]) -> io::Result<String> {
-    let mut command = Command::new("git");
+    let mut command = Command::new(crate::executable::resolve("git", directory)?);
     for key in [
         "GIT_DIR",
         "GIT_WORK_TREE",
