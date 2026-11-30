@@ -1,3 +1,4 @@
+pub mod observability;
 pub mod storage;
 
 use std::path::{Path, PathBuf};
