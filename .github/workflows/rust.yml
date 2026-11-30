@@ -27,7 +27,20 @@ jobs:
       - name: Check native desktop prototype
         if: hashFiles('prototypes/native-desktop/Cargo.toml') != ''
         working-directory: prototypes/native-desktop
+        shell: pwsh
         run: |
-          cargo +stable fmt --check
-          cargo +stable clippy --locked --all-targets -- -D warnings
-          cargo +stable test --locked
+          function Invoke-CargoChecked {
+            param([string[]] $CargoArgs)
+            $output = & cargo +stable @CargoArgs 2>&1 | Tee-Object -Variable captured
+            $exit = $LASTEXITCODE
+            $output | ForEach-Object { Write-Host $_ }
+            if ($exit -ne 0) {
+              $tail = (($captured | Select-Object -Last 28) | Out-String).Trim()
+              $escaped = $tail.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+              Write-Host "::error::cargo $CargoArgs failed%0A$escaped"
+              exit $exit
+            }
+          }
+          Invoke-CargoChecked -CargoArgs @('fmt', '--check')
+          Invoke-CargoChecked -CargoArgs @('clippy', '--locked', '--all-targets', '--', '-D', 'warnings')
+          Invoke-CargoChecked -CargoArgs @('test', '--locked')
