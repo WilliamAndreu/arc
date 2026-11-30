@@ -81,3 +81,5 @@ mod tests {
         assert_eq!(item.repositories(), &[frontend, backend]);
     }
 }
+
+pub mod git;
