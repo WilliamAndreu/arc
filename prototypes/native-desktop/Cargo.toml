@@ -10,3 +10,5 @@ portable-pty = "0.9"
 vt100 = "0.16"
 similar = "2.7"
 tempfile = "3"
+arc-workspace = { version = "0.1.0", path = "../.." }
+directories = "6"

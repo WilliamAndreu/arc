@@ -1,0 +1,110 @@
+use arc_workspace::git::{self, RepositoryStatus};
+use arc_workspace::storage::{WorkItemId, WorkItemStore};
+use arc_workspace::WorkItem;
+use eframe::egui;
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::thread;
+
+pub struct Workspace {
+    commands: SyncSender<Request>,
+    pub events: Receiver<Result<WorkspaceEvent, String>>,
+}
+
+pub enum WorkspaceEvent {
+    Loaded(Vec<PathBuf>),
+    Attached(RepositoryStatus),
+    Inspected(RepositoryStatus),
+}
+
+enum Request {
+    Attach(PathBuf),
+    Inspect(PathBuf),
+}
+
+impl Workspace {
+    pub fn start(context: egui::Context) -> Self {
+        let (commands, requests) = mpsc::sync_channel::<Request>(2);
+        let (events, updates) = mpsc::channel();
+        thread::spawn(move || {
+            let mut notify = |event| {
+                let result = events.send(event);
+                context.request_repaint();
+                result.is_ok()
+            };
+            if let Err(message) = run(requests, &mut notify) {
+                notify(Err(message));
+            }
+        });
+        Self {
+            commands,
+            events: updates,
+        }
+    }
+
+    pub fn attach(&self, path: PathBuf) -> Result<(), String> {
+        self.send(Request::Attach(path))
+    }
+
+    pub fn inspect(&self, path: PathBuf) -> Result<(), String> {
+        self.send(Request::Inspect(path))
+    }
+
+    fn send(&self, request: Request) -> Result<(), String> {
+        self.commands
+            .try_send(request)
+            .map_err(|error| match error {
+                mpsc::TrySendError::Full(_) => {
+                    "Wait for the current repository to open.".to_owned()
+                }
+                mpsc::TrySendError::Disconnected(_) => {
+                    "The workspace database is unavailable.".to_owned()
+                }
+            })
+    }
+}
+
+fn run(
+    requests: Receiver<Request>,
+    notify: &mut impl FnMut(Result<WorkspaceEvent, String>) -> bool,
+) -> Result<(), String> {
+    let folders = directories::ProjectDirs::from("dev", "Arc", "Arc")
+        .ok_or_else(|| "Could not find the system application-data folder.".to_owned())?;
+    let folder = folders.data_local_dir();
+    std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+    let mut store =
+        WorkItemStore::open(&folder.join("workspace.db")).map_err(|error| error.to_string())?;
+    let id = WorkItemId::new(1).expect("one is a valid ID");
+    let initial = WorkItem::new("Local workspace").expect("title is non-empty");
+    store
+        .ensure(id, &initial)
+        .map_err(|error| error.to_string())?;
+    let item = store
+        .load(id)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "The workspace record could not be loaded.".to_owned())?;
+    if !notify(Ok(WorkspaceEvent::Loaded(item.repositories().to_vec()))) {
+        return Ok(());
+    }
+    for request in requests {
+        let result = (|| {
+            let (path, attach) = match request {
+                Request::Attach(path) => (path, true),
+                Request::Inspect(path) => (path, false),
+            };
+            let status = git::inspect(&path).map_err(|error| error.to_string())?;
+            if attach {
+                store
+                    .attach_repository(id, &status.root)
+                    .map_err(|error| error.to_string())?;
+                Ok(WorkspaceEvent::Attached(status))
+            } else {
+                Ok(WorkspaceEvent::Inspected(status))
+            }
+        })();
+        if !notify(result) {
+            break;
+        }
+    }
+    Ok(())
+}
