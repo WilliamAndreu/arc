@@ -112,6 +112,37 @@ impl WorkItemStore {
         Ok(())
     }
 
+    /// Create a well-known work item if it does not already exist.
+    pub fn ensure(&mut self, id: WorkItemId, initial: &WorkItem) -> Result<(), StorageError> {
+        let transaction = self.database.transaction()?;
+        let created = transaction.execute(
+            "INSERT INTO work_items(id, title) VALUES (?1, ?2) ON CONFLICT(id) DO NOTHING",
+            params![id.0, initial.title()],
+        )?;
+        if created != 0 {
+            Self::insert_repositories(&transaction, id, initial)?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Attach one repository without replacing associations from other windows.
+    pub fn attach_repository(&mut self, id: WorkItemId, path: &Path) -> Result<(), StorageError> {
+        if !path.is_absolute() {
+            return Err(StorageError::InvalidRecord);
+        }
+        let path = path
+            .to_str()
+            .ok_or_else(|| StorageError::InvalidRepositoryPath(path.to_path_buf()))?;
+        self.database.execute(
+            "INSERT INTO repositories(work_item_id, position, path)
+             VALUES (?1, (SELECT COALESCE(MAX(position), -1) + 1 FROM repositories WHERE work_item_id = ?1), ?2)
+             ON CONFLICT(work_item_id, path) DO NOTHING",
+            params![id.0, path],
+        )?;
+        Ok(())
+    }
+
     pub fn load(&mut self, id: WorkItemId) -> Result<Option<WorkItem>, StorageError> {
         let snapshot = self.database.transaction()?;
         let title: Option<String> = snapshot
@@ -180,6 +211,30 @@ mod tests {
                 .unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn concurrent_connections_do_not_replace_each_others_repositories() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("workspace.db");
+        let id = WorkItemId::new(1).unwrap();
+        let mut first = WorkItemStore::open(&path).unwrap();
+        let mut second = WorkItemStore::open(&path).unwrap();
+        let original = WorkItem::new("Original").unwrap();
+        first.ensure(id, &original).unwrap();
+        second
+            .ensure(id, &WorkItem::new("Other title").unwrap())
+            .unwrap();
+
+        let backend = folder.path().join("backend");
+        let frontend = folder.path().join("frontend");
+        first.attach_repository(id, &backend).unwrap();
+        second.attach_repository(id, &frontend).unwrap();
+        first.attach_repository(id, &backend).unwrap();
+
+        let restored = second.load(id).unwrap().unwrap();
+        assert_eq!(restored.title(), "Original");
+        assert_eq!(restored.repositories(), &[backend, frontend]);
     }
 
     #[cfg(unix)]

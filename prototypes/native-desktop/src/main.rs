@@ -2,19 +2,28 @@
 
 mod document;
 mod terminal;
+mod workspace;
 
 use document::Document;
 use eframe::egui::{self, Color32, RichText, TextEdit};
 use similar::{ChangeTag, TextDiff};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use terminal::Terminal;
+use workspace::{Workspace, WorkspaceEvent};
+
+const MAX_OPEN_TERMINALS: usize = 4;
 
 struct ArcDesktop {
     path: String,
     project: PathBuf,
     document: Option<Document>,
-    terminal: Option<Terminal>,
+    terminals: HashMap<PathBuf, Terminal>,
+    workspace: Workspace,
+    repository_path: String,
+    repositories: Vec<PathBuf>,
+    branch_status: Option<String>,
     terminal_focused: bool,
     message: Option<String>,
     diff: Vec<(ChangeTag, String)>,
@@ -31,7 +40,11 @@ impl ArcDesktop {
             path: String::new(),
             project: std::env::current_dir().unwrap_or_default(),
             document: None,
-            terminal: None,
+            terminals: HashMap::new(),
+            workspace: Workspace::start(context.clone()),
+            repository_path: String::new(),
+            repositories: Vec::new(),
+            branch_status: None,
             terminal_focused: false,
             message: None,
             diff: Vec::new(),
@@ -74,24 +87,84 @@ impl ArcDesktop {
         }
     }
 
+    fn update_workspace(&mut self) {
+        while let Ok(event) = self.workspace.events.try_recv() {
+            match event {
+                Ok(WorkspaceEvent::Loaded(repositories)) => {
+                    self.project = repositories
+                        .first()
+                        .cloned()
+                        .unwrap_or_else(|| self.project.clone());
+                    self.repositories = repositories;
+                    if !self.repositories.is_empty() {
+                        self.message = self.workspace.inspect(self.project.clone()).err();
+                    }
+                }
+                Ok(WorkspaceEvent::Attached(status)) => {
+                    if !self.repositories.contains(&status.root) {
+                        self.repositories.push(status.root.clone());
+                    }
+                    if self.select_repository(status.root) {
+                        self.branch_status =
+                            Some(status_label(status.branch.as_deref(), status.dirty));
+                    }
+                }
+                Ok(WorkspaceEvent::Inspected(status)) => {
+                    if status.root == self.project {
+                        self.branch_status =
+                            Some(status_label(status.branch.as_deref(), status.dirty));
+                    }
+                }
+                Err(message) => self.message = Some(message),
+            }
+        }
+    }
+
+    fn select_repository(&mut self, path: PathBuf) -> bool {
+        if path == self.project {
+            return true;
+        }
+        if self.document.as_ref().is_some_and(Document::dirty) {
+            self.message = Some("Save your changes before switching repositories.".to_owned());
+            return false;
+        }
+        self.project = path;
+        self.document = None;
+        self.diff.clear();
+        self.path.clear();
+        self.branch_status = None;
+        self.message = None;
+        true
+    }
+
     fn show_terminal(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.strong("Terminal");
-            if self.terminal.is_some() {
+            if self.terminals.contains_key(&self.project) {
                 ui.label("F6 to leave terminal focus");
             }
-            if self.terminal.is_none() && ui.button("Start shell").clicked() {
+            if !self.terminals.contains_key(&self.project)
+                && ui
+                    .add_enabled(
+                        self.terminals.len() < MAX_OPEN_TERMINALS,
+                        egui::Button::new("Start shell"),
+                    )
+                    .on_disabled_hover_text("Stop a shell in another repository to open one here.")
+                    .clicked()
+            {
                 match Terminal::start(&self.project, ui.ctx().clone()) {
-                    Ok(terminal) => self.terminal = Some(terminal),
+                    Ok(terminal) => {
+                        self.terminals.insert(self.project.clone(), terminal);
+                    }
                     Err(error) => self.message = Some(error),
                 }
             }
-            if self.terminal.is_some() && ui.button("Stop shell").clicked() {
-                self.terminal = None;
+            if self.terminals.contains_key(&self.project) && ui.button("Stop shell").clicked() {
+                self.terminals.remove(&self.project);
             }
         });
         self.terminal_focused = false;
-        if let Some(terminal) = self.terminal.as_ref() {
+        if let Some(terminal) = self.terminals.get(&self.project) {
             egui::ScrollArea::both()
                 .id_salt("terminal-output")
                 .max_height(158.0)
@@ -148,8 +221,15 @@ impl ArcDesktop {
     }
 }
 
+fn status_label(branch: Option<&str>, dirty: bool) -> String {
+    let branch = branch.unwrap_or("Detached HEAD");
+    let state = if dirty { "Changes" } else { "Clean" };
+    format!("{branch} · {state}")
+}
+
 impl eframe::App for ArcDesktop {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.update_workspace();
         let context = ui.ctx().clone();
         if !self.terminal_focused
             && context.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::S))
@@ -161,7 +241,48 @@ impl eframe::App for ArcDesktop {
             ui.horizontal(|ui| {
                 ui.heading("Arc");
                 ui.separator();
-                ui.label(self.project.display().to_string());
+                let mut selected = None;
+                egui::ComboBox::from_id_salt("repositories")
+                    .selected_text(self.project.display().to_string())
+                    .show_ui(ui, |ui| {
+                        for repository in &self.repositories {
+                            if ui
+                                .selectable_label(
+                                    repository == &self.project,
+                                    repository.display().to_string(),
+                                )
+                                .clicked()
+                            {
+                                selected = Some(repository.clone());
+                            }
+                        }
+                    });
+                if let Some(repository) = selected {
+                    if self.select_repository(repository) {
+                        self.message = self.workspace.inspect(self.project.clone()).err();
+                    }
+                }
+                if let Some(branch) = &self.branch_status {
+                    ui.monospace(branch);
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Repository");
+                ui.add(
+                    TextEdit::singleline(&mut self.repository_path)
+                        .hint_text("Local Git repository path")
+                        .desired_width(260.0),
+                );
+                if ui
+                    .add_enabled(
+                        !self.repository_path.trim().is_empty(),
+                        egui::Button::new("Attach"),
+                    )
+                    .clicked()
+                {
+                    let path = self.project.join(self.repository_path.trim());
+                    self.message = self.workspace.attach(path).err();
+                }
             });
             ui.add_space(4.0);
             ui.horizontal(|ui| {
@@ -184,7 +305,7 @@ impl eframe::App for ArcDesktop {
             }
             ui.add_space(5.0);
         });
-        let terminal_panel = if self.terminal.is_some() {
+        let terminal_panel = if self.terminals.contains_key(&self.project) {
             egui::Panel::bottom("terminal-open")
                 .resizable(true)
                 .min_size(174.0)
