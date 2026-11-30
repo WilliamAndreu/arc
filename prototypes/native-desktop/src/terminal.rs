@@ -13,10 +13,39 @@ pub struct Terminal {
     input: mpsc::SyncSender<Vec<u8>>,
     screen: Arc<Mutex<vt100::Parser<CursorReports>>>,
     _master: Box<dyn portable_pty::MasterPty + Send>,
+    pub label: String,
 }
 
 impl Terminal {
     pub fn start(directory: &Path, context: egui::Context) -> Result<Self, String> {
+        Self::spawn(
+            directory,
+            context,
+            CommandBuilder::new_default_prog(),
+            "Shell",
+        )
+    }
+
+    pub fn start_agent(
+        assistant: arc_workspace::assistant::Assistant,
+        directory: &Path,
+        model: Option<&str>,
+        context: egui::Context,
+    ) -> Result<Self, String> {
+        let launch = assistant
+            .launch(directory, model)
+            .map_err(|error| error.to_string())?;
+        let mut command = CommandBuilder::new(launch.get_program());
+        command.args(launch.get_args());
+        Self::spawn(directory, context, command, assistant.executable())
+    }
+
+    fn spawn(
+        directory: &Path,
+        context: egui::Context,
+        mut command: CommandBuilder,
+        label: &str,
+    ) -> Result<Self, String> {
         let pair = native_pty_system()
             .openpty(PtySize {
                 rows: ROWS,
@@ -25,7 +54,6 @@ impl Terminal {
                 pixel_height: 0,
             })
             .map_err(|error| error.to_string())?;
-        let mut command = CommandBuilder::new_default_prog();
         command.cwd(directory);
         let mut reader = pair
             .master
@@ -53,6 +81,7 @@ impl Terminal {
             input,
             screen,
             _master: pair.master,
+            label: label.to_owned(),
         };
         thread::Builder::new()
             .name("terminal-writer".to_owned())
