@@ -1,3 +1,5 @@
+pub mod storage;
+
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, PartialEq, Eq)]
