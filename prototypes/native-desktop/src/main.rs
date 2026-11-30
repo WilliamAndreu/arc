@@ -97,10 +97,19 @@ impl ArcDesktop {
                 .max_height(158.0)
                 .show(ui, |ui| {
                     let screen = terminal.screen();
-                    let response = ui.add_sized(
-                        [ui.available_width(), 140.0],
-                        egui::Label::new(RichText::new(screen).monospace())
-                            .sense(egui::Sense::click()),
+                    let (rect, response) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), 140.0),
+                        egui::Sense::click(),
+                    );
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &screen)
+                    });
+                    ui.painter().text(
+                        rect.left_top() + egui::vec2(6.0, 4.0),
+                        egui::Align2::LEFT_TOP,
+                        screen,
+                        egui::TextStyle::Monospace.resolve(ui.style()),
+                        ui.visuals().text_color(),
                     );
                     if response.clicked() {
                         response.request_focus();
@@ -175,11 +184,14 @@ impl eframe::App for ArcDesktop {
             }
             ui.add_space(5.0);
         });
-        egui::Panel::bottom("terminal")
-            .resizable(true)
-            .show_inside(ui, |ui| {
-                self.show_terminal(ui);
-            });
+        let terminal_panel = if self.terminal.is_some() {
+            egui::Panel::bottom("terminal-open")
+                .resizable(true)
+                .min_size(174.0)
+        } else {
+            egui::Panel::bottom("terminal-closed").resizable(false)
+        };
+        terminal_panel.show_inside(ui, |ui| self.show_terminal(ui));
         egui::CentralPanel::default().show_inside(ui, |ui| {
             if let Some(document) = &mut self.document {
                 let mut changed = false;
