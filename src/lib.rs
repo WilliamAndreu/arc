@@ -2,6 +2,8 @@ pub mod storage;
 
 use std::path::{Path, PathBuf};
 
+pub mod assistant;
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum WorkItemError {
     EmptyTitle,
