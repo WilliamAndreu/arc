@@ -2,7 +2,7 @@
 
 use std::ffi::OsStr;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,30 +21,39 @@ impl Assistant {
 
     /// Build an interactive launch using the provider's own local authentication and settings.
     pub fn launch(self, project: &Path, model: Option<&str>) -> io::Result<Command> {
+        self.launch_with(project, model, crate::executable::resolve)
+    }
+
+    fn launch_with(
+        self,
+        project: &Path,
+        model: Option<&str>,
+        resolve: impl FnOnce(&str, &Path) -> io::Result<PathBuf>,
+    ) -> io::Result<Command> {
         if !project.is_absolute() || !project.is_dir() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Choose an existing absolute project directory",
             ));
         }
-        let mut command = Command::new(self.executable());
+        if model.is_some_and(|model| !valid_model(model)) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid model identifier",
+            ));
+        }
+        let mut command = Command::new(resolve(self.executable(), project)?);
         command.current_dir(project);
         if let Some(model) = model {
-            if !valid_model(model) {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "Invalid model identifier",
-                ));
-            }
             command.arg("--model").arg(OsStr::new(model));
         }
         Ok(command)
     }
 
-    pub fn version_command(self) -> Command {
-        let mut command = Command::new(self.executable());
+    pub fn version_command(self, project: &Path) -> io::Result<Command> {
+        let mut command = Command::new(crate::executable::resolve(self.executable(), project)?);
         command.arg("--version");
-        command
+        Ok(command)
     }
 }
 
@@ -64,8 +73,14 @@ mod tests {
     #[test]
     fn uses_official_program_and_project_directory() {
         let directory = std::env::current_dir().unwrap();
-        let command = Assistant::Codex.launch(&directory, None).unwrap();
-        assert_eq!(command.get_program(), "codex");
+        let program = directory.join("codex");
+        let command = Assistant::Codex
+            .launch_with(&directory, None, |name, _| {
+                assert_eq!(name, "codex");
+                Ok(program.clone())
+            })
+            .unwrap();
+        assert_eq!(command.get_program(), program.as_os_str());
         assert_eq!(command.get_current_dir(), Some(directory.as_path()));
         assert_eq!(command.get_args().count(), 0);
     }
@@ -74,9 +89,12 @@ mod tests {
     fn passes_model_as_a_single_argument() {
         let directory = std::env::current_dir().unwrap();
         let command = Assistant::ClaudeCode
-            .launch(&directory, Some("claude-sonnet-4-6"))
+            .launch_with(&directory, Some("claude-sonnet-4-6"), |name, _| {
+                assert_eq!(name, "claude");
+                Ok(directory.join(name))
+            })
             .unwrap();
-        assert_eq!(command.get_program(), "claude");
+        assert_eq!(command.get_program(), directory.join("claude").as_os_str());
         assert_eq!(
             command.get_args().collect::<Vec<_>>(),
             ["--model", "claude-sonnet-4-6"]
