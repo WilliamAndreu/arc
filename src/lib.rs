@@ -1,3 +1,5 @@
+pub mod assistant;
+
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, PartialEq, Eq)]
