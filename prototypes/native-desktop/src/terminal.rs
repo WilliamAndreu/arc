@@ -55,6 +55,7 @@ impl Terminal {
             })
             .map_err(|error| error.to_string())?;
         command.cwd(directory);
+        command.env("TERM", "xterm-256color");
         let mut reader = pair
             .master
             .try_clone_reader()
