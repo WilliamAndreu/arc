@@ -5,7 +5,7 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkItemId(i64);
@@ -81,8 +81,15 @@ impl WorkItemStore {
                  );
                  PRAGMA user_version = 1;",
             )?,
-            SCHEMA_VERSION => (),
+            1 | SCHEMA_VERSION => (),
             unexpected => return Err(StorageError::UnsupportedSchema(unexpected)),
+        }
+        if version < 2 {
+            migration.execute_batch(
+                "CREATE TABLE assistant_activity (day INTEGER NOT NULL, provider TEXT NOT NULL);
+                 CREATE INDEX assistant_activity_day ON assistant_activity(day);
+                 PRAGMA user_version = 2;",
+            )?;
         }
         migration.commit()?;
         Ok(Self { database })
@@ -165,6 +172,41 @@ impl WorkItemStore {
                 .map_err(|_| StorageError::InvalidRecord)?;
         }
         Ok(Some(item))
+    }
+
+    pub fn record_assistant_start(
+        &mut self,
+        day: i32,
+        provider: crate::assistant::Assistant,
+    ) -> Result<(), StorageError> {
+        let transaction = self.database.transaction()?;
+        transaction.execute(
+            "INSERT INTO assistant_activity(day, provider) VALUES (?1, ?2)",
+            params![day, provider.executable()],
+        )?;
+        transaction.execute(
+            "DELETE FROM assistant_activity WHERE day < ?1",
+            [day.saturating_sub(365)],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    pub fn recent_assistant_starts(&self, today: i32) -> Result<[u32; 84], StorageError> {
+        let from = i64::from(today) - 83;
+        let mut counts = [0; 84];
+        let mut statement = self.database.prepare(
+            "SELECT day, COUNT(*) FROM assistant_activity
+             WHERE day BETWEEN ?1 AND ?2 GROUP BY day",
+        )?;
+        let rows = statement.query_map(params![from, today], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, u32>(1)?))
+        })?;
+        for row in rows {
+            let (day, count) = row?;
+            counts[(day - from) as usize] = count;
+        }
+        Ok(counts)
     }
 
     fn insert_repositories(
@@ -256,6 +298,33 @@ mod tests {
             Err(StorageError::InvalidRepositoryPath(_))
         ));
         assert_eq!(store.load(id).unwrap(), Some(original));
+    }
+
+    #[test]
+    fn migrates_existing_work_items_and_groups_activity_by_day() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("workspace.db");
+        let mut original = WorkItemStore::open(&path).unwrap();
+        let id = original.create(&WorkItem::new("Keep").unwrap()).unwrap();
+        original
+            .database
+            .execute_batch("DROP TABLE assistant_activity; PRAGMA user_version = 1;")
+            .unwrap();
+        drop(original);
+
+        let mut store = WorkItemStore::open(&path).unwrap();
+        assert_eq!(store.load(id).unwrap().unwrap().title(), "Keep");
+        store
+            .record_assistant_start(85, crate::assistant::Assistant::Codex)
+            .unwrap();
+        store
+            .record_assistant_start(85, crate::assistant::Assistant::ClaudeCode)
+            .unwrap();
+        store
+            .record_assistant_start(86, crate::assistant::Assistant::Codex)
+            .unwrap();
+        let counts = store.recent_assistant_starts(86).unwrap();
+        assert_eq!(&counts[82..], &[2, 1]);
     }
 
     #[test]
