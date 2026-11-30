@@ -1,0 +1,43 @@
+name: GitFlow
+
+on:
+  pull_request:
+    branches: [develop, master]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check branch and commit titles
+        env:
+          BASE: ${{ github.base_ref }}
+          HEAD_BRANCH: ${{ github.head_ref }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$BASE" == master ]]; then
+            if [[ "$HEAD_BRANCH" != develop || "$HEAD_REPOSITORY" != "$GITHUB_REPOSITORY" ]]; then
+              echo "::error::Release pull requests must come from this repository's develop branch."
+              exit 1
+            fi
+          elif [[ ! "$HEAD_BRANCH" =~ ^(feature|fix|docs|ci)/[a-z0-9]+([-a-z0-9]*[a-z0-9])?$ ]]; then
+            echo "::error::Pull requests to develop need a feature, fix, docs, or ci branch."
+            exit 1
+          fi
+          pattern='^(feat|fix|docs|test|refactor|perf|ci|build|style|chore|revert)\([a-z0-9][a-z0-9-]*\)!?: [^[:space:]].*$'
+          subjects="$(git log --no-merges --format=%s "origin/$BASE..$HEAD_SHA")"
+          while IFS= read -r subject; do
+            if [[ -n "$subject" && ! "$subject" =~ $pattern ]]; then
+              echo "::error::Commit titles must follow type(scope): description."
+              exit 1
+            fi
+          done <<< "$subjects"
