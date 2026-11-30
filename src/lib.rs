@@ -1,6 +1,6 @@
-pub mod assistant;
-
 use std::path::{Path, PathBuf};
+
+pub mod assistant;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum WorkItemError {
