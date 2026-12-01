@@ -7,6 +7,7 @@ mod file_tree;
 mod find;
 mod home;
 mod project_rules;
+mod smoke;
 mod syntax;
 mod terminal;
 mod theme;
@@ -100,7 +101,7 @@ struct ArcDesktop {
 }
 
 impl ArcDesktop {
-    fn new(context: &egui::Context) -> Self {
+    fn new(context: &egui::Context, data_directory: Option<PathBuf>) -> Self {
         theme::apply(context);
         Self {
             confirm_close: false,
@@ -109,7 +110,7 @@ impl ArcDesktop {
             project: std::env::current_dir().unwrap_or_default(),
             document: None,
             terminals: HashMap::new(),
-            workspace: Workspace::start(context.clone()),
+            workspace: Workspace::start(context.clone(), data_directory),
             repository_path: String::new(),
             repositories: Vec::new(),
             repository_status: None,
@@ -997,16 +998,34 @@ impl eframe::App for ArcDesktop {
     }
 }
 
-fn main() -> eframe::Result {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut args = std::env::args_os().skip(1);
+    let smoke_marker = if args
+        .next()
+        .is_some_and(|argument| argument == "--smoke-launch")
+    {
+        let marker = args
+            .next()
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .ok_or("--smoke-launch requires an absolute marker path")?;
+        Some(marker)
+    } else {
+        None
+    };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1080.0, 700.0])
             .with_min_inner_size([670.0, 480.0]),
         ..Default::default()
     };
+    if let Some(marker) = smoke_marker {
+        return smoke::launch(options, &marker);
+    }
     eframe::run_native(
         "Arc",
         options,
-        Box::new(|creation| Ok(Box::new(ArcDesktop::new(&creation.egui_ctx)))),
-    )
+        Box::new(|creation| Ok(Box::new(ArcDesktop::new(&creation.egui_ctx, None)))),
+    )?;
+    Ok(())
 }
