@@ -35,6 +35,12 @@ pub struct AttemptSummary {
     pub implementation_skill_sha256: Option<SkillHash>,
     pub review: Option<ReviewSummary>,
     pub security_review: Option<ReviewSummary>,
+    #[serde(default, rename = "error", deserialize_with = "has_reported_error")]
+    pub failure_recorded: bool,
+}
+
+fn has_reported_error<'de, D: serde::Deserializer<'de>>(value: D) -> Result<bool, D::Error> {
+    Ok(Option::<serde::de::IgnoredAny>::deserialize(value)?.is_some())
 }
 
 #[derive(Debug, PartialEq, Eq, Deserialize)]
@@ -159,6 +165,8 @@ mod tests {
         let attempts = &report.tasks["task"].attempts;
         assert_eq!(attempts.len(), 2);
         assert!(attempts[0].implementation_skill_sha256.is_none());
+        assert!(attempts[0].failure_recorded);
+        assert!(!attempts[1].failure_recorded);
         let review = attempts[1].review.as_ref().unwrap();
         assert_eq!(review.verdict, Verdict::ChangesRequested);
         assert_eq!(review.skill_sha256.as_str(), hash);
