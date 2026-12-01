@@ -28,6 +28,7 @@ def check_payload(binary, extracted):
     matches = list(extracted.rglob(binary.name))
     if len(matches) != 1 or not filecmp.cmp(binary, matches[0], shallow=False):
         raise RuntimeError(f"Package payload differs from {binary.name}")
+    return matches[0]
 
 
 def package_linux(binary, version, output, temporary):
@@ -64,10 +65,10 @@ def package_linux(binary, version, output, temporary):
     run("dpkg-deb", "--root-owner-group", "--build", root, package)
     extracted = temporary / "deb-payload"
     run("dpkg-deb", "--extract", package, extracted)
-    check_payload(install, extracted)
+    executable = check_payload(install, extracted)
     if not (extracted / launcher.relative_to(root)).is_file():
         raise RuntimeError("The Debian payload is missing its desktop launcher")
-    return package
+    return package, executable
 
 
 def package_macos(binary, version, output, temporary):
@@ -98,8 +99,7 @@ def package_macos(binary, version, output, temporary):
         "--version", version, "--install-location", "/Applications", package)
     extracted = temporary / "pkg-payload"
     run("pkgutil", "--expand-full", package, extracted)
-    check_payload(install, extracted)
-    return package
+    return package, check_payload(install, extracted)
 
 
 def package_windows(binary, version, output, temporary):
@@ -115,14 +115,14 @@ def package_windows(binary, version, output, temporary):
     run(wix_bin / "light.exe", "-nologo", "-spdb", "-out", package, compiled)
     extracted = temporary / "msi-payload"
     run("msiexec.exe", "/a", package, "/qn", "/norestart", f"TARGETDIR={extracted}")
-    check_payload(binary, extracted)
-    return package
+    return package, check_payload(binary, extracted)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary-dir", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--launch-check", action="store_true")
     options = parser.parse_args()
     with (PACKAGE_DIR.parent / "Cargo.toml").open("rb") as manifest:
         version = tomllib.load(manifest)["package"]["version"]
@@ -138,9 +138,31 @@ def main():
         "win32": package_windows,
     }[sys.platform]
     with tempfile.TemporaryDirectory(prefix="arc-package-") as directory:
-        package = packager(binary, version, output, Path(directory))
+        temporary = Path(directory).resolve()
+        package, executable = packager(binary, version, output, temporary)
+        if options.launch_check:
+            marker = temporary / "launch-ready.txt"
+            result = subprocess.run(
+                [executable, "--smoke-launch", marker], cwd=temporary,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, errors="replace", timeout=30,
+            )
+            if result.returncode:
+                details = result.stdout.strip()
+                raise RuntimeError(
+                    f"Arc launch exited {result.returncode}. {details or 'No diagnostics were emitted.'}"
+                )
+            if not marker.is_file() or marker.read_text(encoding="utf-8").strip() != "Arc workspace started":
+                raise RuntimeError("The packaged desktop app did not finish loading Home")
+            print(f"Verified the packaged workspace launch in {package}")
     print(f"Verified package payload in {package}")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            message = str(error)[:1500].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+            print(f"::error title=Preview packaging and launch::{message}", flush=True)
+        raise
