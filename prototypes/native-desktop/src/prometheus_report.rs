@@ -1,0 +1,141 @@
+use arc_workspace::prometheus::{read_summary, RunStatus, RunSummary, TaskStatus};
+use eframe::egui;
+use std::fs::File;
+use std::path::Path;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+
+type ReportResult = Result<RunSummary, String>;
+
+#[derive(Default)]
+pub struct PrometheusReport {
+    path: String,
+    pending: Option<Receiver<ReportResult>>,
+    result: Option<ReportResult>,
+}
+
+impl PrometheusReport {
+    pub fn show(&mut self, ui: &mut egui::Ui) {
+        if let Some(receiver) = &self.pending {
+            match receiver.try_recv() {
+                Ok(result) => {
+                    self.result = Some(result);
+                    self.pending = None;
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.result = Some(Err("The report could not be loaded.".to_owned()));
+                    self.pending = None;
+                }
+                Err(TryRecvError::Empty) => (),
+            }
+        }
+
+        ui.heading("Prometheus");
+        ui.horizontal_wrapped(|ui| {
+            let path = ui.add_enabled(
+                self.pending.is_none(),
+                egui::TextEdit::singleline(&mut self.path)
+                    .hint_text("Absolute path to a Prometheus JSON report")
+                    .desired_width(325.0),
+            );
+            let enter = path.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+            if ui
+                .add_enabled(
+                    self.pending.is_none() && !self.path.trim().is_empty(),
+                    egui::Button::new("Open report"),
+                )
+                .clicked()
+                || (enter && self.pending.is_none())
+            {
+                self.open(ui.ctx());
+            }
+        });
+
+        if self.pending.is_some() {
+            ui.label("Reading report…");
+        } else if let Some(result) = &self.result {
+            match result {
+                Ok(report) => {
+                    ui.add_space(12.0);
+                    ui.strong(match report.status {
+                        RunStatus::CandidateReviewed => "Candidate reviewed",
+                        RunStatus::Verified => "Verified",
+                        RunStatus::Blocked => "Blocked",
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Base commit");
+                        ui.monospace(&report.base_commit);
+                    });
+                    ui.label(match &report.verification {
+                        Some(verification) if verification.passed => "Verification passed",
+                        Some(_) => "Verification failed",
+                        None => "Verification pending",
+                    });
+                    ui.add_space(8.0);
+                    ui.separator();
+                    if report.tasks.is_empty() {
+                        ui.label("No tasks were reviewed.");
+                    }
+                    egui::ScrollArea::vertical().show_rows(
+                        ui,
+                        22.0,
+                        report.tasks.len(),
+                        |ui, rows| {
+                            for (name, task) in
+                                report.tasks.iter().skip(rows.start).take(rows.len())
+                            {
+                                ui.horizontal(|ui| {
+                                    ui.label(match task.status {
+                                        TaskStatus::Reviewed => "Reviewed",
+                                        TaskStatus::Blocked => "Blocked",
+                                        TaskStatus::BlockedDependency => "Blocked by dependency",
+                                    });
+                                    ui.add(egui::Label::new(name).truncate());
+                                });
+                            }
+                        },
+                    );
+                }
+                Err(error) => {
+                    ui.label(error);
+                }
+            }
+        }
+    }
+
+    fn open(&mut self, context: &egui::Context) {
+        self.result = None;
+        let path = Path::new(self.path.trim());
+        if !path.is_absolute() {
+            self.result = Some(Err("Enter an absolute path to the report.".to_owned()));
+            return;
+        }
+        let path = path.to_owned();
+        let context = context.clone();
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let worker = std::thread::Builder::new()
+            .name("prometheus-report".to_owned())
+            .spawn(move || {
+                let result = read_report(&path);
+                let _ = sender.send(result);
+                context.request_repaint();
+            });
+        if worker.is_ok() {
+            self.pending = Some(receiver);
+        } else {
+            self.result = Some(Err(
+                "Arc could not start reading the report. Try again.".to_owned()
+            ));
+        }
+    }
+}
+
+fn read_report(path: &Path) -> ReportResult {
+    let report = path
+        .metadata()
+        .map_err(|error| format!("Could not find the report. {error}"))?;
+    if !report.is_file() {
+        return Err("Choose a regular Prometheus report file.".to_owned());
+    }
+    let file = File::open(path).map_err(|error| format!("Could not open the report. {error}"))?;
+    read_summary(file).map_err(|error| format!("Could not read the Prometheus report. {error}"))
+}
