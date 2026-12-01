@@ -15,6 +15,13 @@ pub enum Assistant {
     ClaudeCode,
 }
 
+#[derive(Clone, Copy)]
+pub enum SessionMode<'a> {
+    New,
+    ResumePicker,
+    Resume(&'a str),
+}
+
 impl Assistant {
     pub fn executable(self) -> &'static str {
         match self {
@@ -25,13 +32,23 @@ impl Assistant {
 
     /// Build an interactive launch using the provider's own local authentication and settings.
     pub fn launch(self, project: &Path, model: Option<&str>) -> io::Result<Command> {
-        self.launch_with(project, model, crate::executable::resolve)
+        self.launch_session(project, model, SessionMode::New)
+    }
+
+    pub fn launch_session(
+        self,
+        project: &Path,
+        model: Option<&str>,
+        mode: SessionMode<'_>,
+    ) -> io::Result<Command> {
+        self.launch_with(project, model, mode, crate::executable::resolve)
     }
 
     fn launch_with(
         self,
         project: &Path,
         model: Option<&str>,
+        mode: SessionMode<'_>,
         resolve: impl FnOnce(&str, &Path) -> io::Result<PathBuf>,
     ) -> io::Result<Command> {
         if !project.is_absolute() || !project.is_dir() {
@@ -46,10 +63,37 @@ impl Assistant {
                 "Invalid model identifier",
             ));
         }
+        let session = match mode {
+            SessionMode::Resume(name) => {
+                if name.is_empty()
+                    || name.trim() != name
+                    || name.starts_with('-')
+                    || name.len() > 256
+                    || name.chars().any(char::is_control)
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "Invalid session ID or name",
+                    ));
+                }
+                Some(name)
+            }
+            SessionMode::New | SessionMode::ResumePicker => None,
+        };
+        let resume = !matches!(mode, SessionMode::New);
         let mut command = Command::new(resolve(self.executable(), project)?);
         command.current_dir(project);
+        if resume && self == Self::Codex {
+            command.arg("resume");
+        }
         if let Some(model) = model {
             command.arg("--model").arg(OsStr::new(model));
+        }
+        if resume && self == Self::ClaudeCode {
+            command.arg("--resume");
+        }
+        if let Some(session) = session {
+            command.arg(session);
         }
         Ok(command)
     }
@@ -79,7 +123,7 @@ mod tests {
         let directory = std::env::current_dir().unwrap();
         let program = directory.join("codex");
         let command = Assistant::Codex
-            .launch_with(&directory, None, |name, _| {
+            .launch_with(&directory, None, SessionMode::New, |name, _| {
                 assert_eq!(name, "codex");
                 Ok(program.clone())
             })
@@ -93,15 +137,61 @@ mod tests {
     fn passes_model_as_a_single_argument() {
         let directory = std::env::current_dir().unwrap();
         let command = Assistant::ClaudeCode
-            .launch_with(&directory, Some("claude-sonnet-4-6"), |name, _| {
-                assert_eq!(name, "claude");
-                Ok(directory.join(name))
-            })
+            .launch_with(
+                &directory,
+                Some("claude-sonnet-4-6"),
+                SessionMode::New,
+                |name, _| {
+                    assert_eq!(name, "claude");
+                    Ok(directory.join(name))
+                },
+            )
             .unwrap();
         assert_eq!(command.get_program(), directory.join("claude").as_os_str());
         assert_eq!(
             command.get_args().collect::<Vec<_>>(),
             ["--model", "claude-sonnet-4-6"]
+        );
+    }
+
+    #[test]
+    fn uses_provider_resume_commands_and_keeps_names_as_one_argument() {
+        let directory = std::env::current_dir().unwrap();
+        for (assistant, mode, expected) in [
+            (
+                Assistant::Codex,
+                SessionMode::Resume("API review"),
+                vec!["resume", "--model", "model", "API review"],
+            ),
+            (
+                Assistant::ClaudeCode,
+                SessionMode::Resume("API review"),
+                vec!["--model", "model", "--resume", "API review"],
+            ),
+            (
+                Assistant::Codex,
+                SessionMode::ResumePicker,
+                vec!["resume", "--model", "model"],
+            ),
+            (
+                Assistant::ClaudeCode,
+                SessionMode::ResumePicker,
+                vec!["--model", "model", "--resume"],
+            ),
+        ] {
+            let command = assistant
+                .launch_with(&directory, Some("model"), mode, |name, _| {
+                    Ok(directory.join(name))
+                })
+                .unwrap();
+            assert_eq!(command.get_args().collect::<Vec<_>>(), expected);
+        }
+        assert_eq!(
+            Assistant::Codex
+                .launch_session(&directory, None, SessionMode::Resume("--last"))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
         );
     }
 
