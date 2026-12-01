@@ -2,6 +2,7 @@
 
 mod decisions;
 mod document;
+mod find;
 mod home;
 mod project_rules;
 mod terminal;
@@ -12,6 +13,7 @@ use arc_workspace::git::ChangedFile;
 use decisions::Decisions;
 use document::Document;
 use eframe::egui::{self, Color32, RichText, TextEdit};
+use find::FindInFile;
 use similar::{ChangeTag, TextDiff};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -59,6 +61,7 @@ struct ArcDesktop {
     diff: Vec<(ChangeTag, String)>,
     diff_base: DiffBase,
     review_request_id: u64,
+    find: FindInFile,
 }
 
 impl ArcDesktop {
@@ -92,6 +95,7 @@ impl ArcDesktop {
             diff: Vec::new(),
             diff_base: DiffBase::Opening,
             review_request_id: 0,
+            find: FindInFile::default(),
         }
     }
 
@@ -471,6 +475,11 @@ impl eframe::App for ArcDesktop {
         self.update_workspace();
         let context = ui.ctx().clone();
         self.handle_window_close(&context);
+        let find_requested = self.view == WorkspaceView::Review
+            && self.document.is_some()
+            && !self.terminal_focused
+            && !self.confirm_close
+            && context.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::F));
         if !self.terminal_focused
             && context.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::S))
         {
@@ -605,16 +614,38 @@ impl eframe::App for ArcDesktop {
                     if document.dirty() {
                         panes[0].label("Unsaved changes");
                     }
+                    let found = self
+                        .find
+                        .show(&mut panes[0], &document.text, find_requested);
                     egui::ScrollArea::both()
                         .id_salt("editor")
                         .show(&mut panes[0], |ui| {
-                            changed = ui
-                                .add(
-                                    TextEdit::multiline(&mut document.text)
-                                        .code_editor()
-                                        .desired_width(f32::INFINITY),
+                            let reveal = found
+                                .as_ref()
+                                .filter(|found| found.reveal)
+                                .map(|found| document.text[..found.range.start].chars().count());
+                            let mut layout = |ui: &egui::Ui, text: &dyn egui::TextBuffer, width| {
+                                FindInFile::layout(
+                                    ui,
+                                    text.as_str(),
+                                    width,
+                                    found.as_ref().map(|found| &found.range),
                                 )
-                                .changed();
+                            };
+                            let editor = TextEdit::multiline(&mut document.text)
+                                .code_editor()
+                                .desired_width(f32::INFINITY);
+                            let output = if found.is_some() {
+                                editor.layouter(&mut layout).show(ui)
+                            } else {
+                                editor.show(ui)
+                            };
+                            changed = output.response.changed();
+                            if let Some(index) = reveal {
+                                let cursor = egui::text::CCursor::new(index);
+                                let row = output.galley.pos_from_cursor(cursor);
+                                ui.scroll_to_rect(row.translate(output.galley_pos.to_vec2()), None);
+                            }
                         });
                     match &self.diff_base {
                         DiffBase::Opening => {
