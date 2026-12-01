@@ -3,10 +3,6 @@
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::io::Read;
-#[cfg(target_os = "linux")]
-mod process;
-#[cfg(target_os = "linux")]
-pub use process::RunProcess;
 mod runtime;
 mod snapshot;
 mod specification;
@@ -138,6 +134,11 @@ pub fn read_summary(input: impl Read) -> std::io::Result<RunSummary> {
     }
     Ok(summary)
 }
+
+#[cfg(target_os = "linux")]
+mod process;
+#[cfg(target_os = "linux")]
+pub use process::RunProcess;
 
 #[cfg(test)]
 mod tests {
