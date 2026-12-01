@@ -9,6 +9,7 @@ mod home;
 mod project_rules;
 mod syntax;
 mod terminal;
+mod theme;
 mod workspace;
 
 use arc_workspace::assistant::Assistant;
@@ -96,11 +97,7 @@ struct ArcDesktop {
 
 impl ArcDesktop {
     fn new(context: &egui::Context) -> Self {
-        let mut visuals = egui::Visuals::dark();
-        visuals.panel_fill = Color32::from_rgb(23, 25, 29);
-        visuals.extreme_bg_color = Color32::from_rgb(17, 19, 22);
-        visuals.selection.bg_fill = Color32::from_rgb(48, 70, 91);
-        context.set_visuals(visuals);
+        theme::apply(context);
         Self {
             confirm_close: false,
             close_approved: false,
@@ -446,8 +443,8 @@ impl ArcDesktop {
     }
 
     fn show_terminal(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.strong("Terminal");
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Terminal").strong().size(15.0));
             if let Some(terminal) = self.terminals.get_mut(&self.project) {
                 ui.label(&terminal.label);
                 let exited = if let Some(status) = terminal.exit_status() {
@@ -533,23 +530,32 @@ impl ArcDesktop {
         });
         self.terminal_focused = false;
         if let Some(terminal) = self.terminals.get(&self.project) {
+            ui.add_space(6.0);
+            let height = ui.available_height().max(80.0);
             egui::ScrollArea::both()
                 .id_salt("terminal-output")
-                .max_height(158.0)
+                .max_height(height)
                 .show(ui, |ui| {
                     let screen = terminal.screen();
+                    let galley = ui.painter().layout_no_wrap(
+                        screen.clone(),
+                        egui::TextStyle::Monospace.resolve(ui.style()),
+                        ui.visuals().text_color(),
+                    );
                     let (rect, response) = ui.allocate_exact_size(
-                        egui::vec2(ui.available_width(), 140.0),
+                        egui::vec2(
+                            ui.available_width().max(galley.size().x + 24.0),
+                            height.max(galley.size().y + 20.0),
+                        ),
                         egui::Sense::click(),
                     );
                     response.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &screen)
                     });
-                    ui.painter().text(
-                        rect.left_top() + egui::vec2(6.0, 4.0),
-                        egui::Align2::LEFT_TOP,
-                        screen,
-                        egui::TextStyle::Monospace.resolve(ui.style()),
+                    ui.painter().rect_filled(rect, 4, theme::CANVAS);
+                    ui.painter().galley(
+                        rect.left_top() + egui::vec2(12.0, 10.0),
+                        galley,
                         ui.visuals().text_color(),
                     );
                     if response.clicked() && terminal.exit_status().is_none() {
@@ -575,7 +581,7 @@ impl ArcDesktop {
                         ui.painter().rect_stroke(
                             response.rect,
                             3,
-                            egui::Stroke::new(1.0_f32, Color32::from_rgb(138, 183, 230)),
+                            egui::Stroke::new(2.0_f32, theme::FOCUS),
                             egui::StrokeKind::Inside,
                         );
                         if ui.input(|input| input.key_pressed(egui::Key::F6)) {
@@ -613,305 +619,341 @@ impl eframe::App for ArcDesktop {
         {
             self.save();
         }
-        egui::Panel::top("workspace").show_inside(ui, |ui| {
-            ui.add_space(5.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.heading("Arc");
-                ui.separator();
-                ui.selectable_value(&mut self.view, WorkspaceView::Home, "Home");
-                ui.selectable_value(&mut self.view, WorkspaceView::Review, "Review");
-                if ui
-                    .selectable_value(&mut self.view, WorkspaceView::Decisions, "Decisions")
-                    .changed()
-                {
-                    self.decisions.refresh(&self.workspace);
-                }
-                ui.separator();
-                let mut selected = None;
-                egui::ComboBox::from_id_salt("repositories")
-                    .selected_text(self.project.display().to_string())
-                    .show_ui(ui, |ui| {
-                        for repository in &self.repositories {
-                            if ui
-                                .selectable_label(
-                                    repository == &self.project,
-                                    repository.display().to_string(),
-                                )
-                                .clicked()
-                            {
-                                selected = Some(repository.clone());
+        egui::Panel::top("workspace")
+            .frame(theme::chrome())
+            .show_inside(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Arc").strong().size(23.0).color(theme::FOCUS));
+                    ui.separator();
+                    ui.selectable_value(&mut self.view, WorkspaceView::Home, "Home");
+                    ui.selectable_value(&mut self.view, WorkspaceView::Review, "Review");
+                    if ui
+                        .selectable_value(&mut self.view, WorkspaceView::Decisions, "Decisions")
+                        .changed()
+                    {
+                        self.decisions.refresh(&self.workspace);
+                    }
+                    ui.separator();
+                    let mut selected = None;
+                    egui::ComboBox::from_id_salt("repositories")
+                        .selected_text(
+                            self.project
+                                .file_name()
+                                .unwrap_or(self.project.as_os_str())
+                                .to_string_lossy(),
+                        )
+                        .width(160.0)
+                        .show_ui(ui, |ui| {
+                            for repository in &self.repositories {
+                                if ui
+                                    .selectable_label(
+                                        repository == &self.project,
+                                        repository.display().to_string(),
+                                    )
+                                    .clicked()
+                                {
+                                    selected = Some(repository.clone());
+                                }
                             }
+                        });
+                    if let Some(repository) = selected {
+                        if self.select_repository(repository) {
+                            self.message = self.workspace.inspect(self.project.clone()).err();
                         }
-                    });
-                if let Some(repository) = selected {
-                    if self.select_repository(repository) {
+                    }
+                    if let Some(status) = &self.repository_status {
+                        let branch = status.branch.as_deref().unwrap_or("Detached HEAD");
+                        let state = if status.dirty { "Changes" } else { "Clean" };
+                        ui.monospace(format!("{branch} · {state}"));
+                        if let Some(upstream) = &status.upstream {
+                            ui.label(format!("Upstream {upstream}"));
+                        } else if status.branch.is_some() && ui.max_rect().width() >= 760.0 {
+                            ui.add(
+                                egui::Label::new("No upstream")
+                                    .wrap_mode(egui::TextWrapMode::Extend),
+                            );
+                        }
+                    }
+                });
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Repository");
+                    ui.add(
+                        TextEdit::singleline(&mut self.repository_path)
+                            .hint_text("Local Git repository path")
+                            .desired_width(260.0),
+                    );
+                    if ui
+                        .add_enabled(
+                            !self.repository_path.trim().is_empty(),
+                            egui::Button::new("Attach"),
+                        )
+                        .clicked()
+                    {
+                        let path = self.project.join(self.repository_path.trim());
+                        self.message = self.workspace.attach(path).err();
+                    }
+                    if self.repositories.contains(&self.project)
+                        && ui.button("Refresh Git").clicked()
+                    {
                         self.message = self.workspace.inspect(self.project.clone()).err();
                     }
-                }
-                if let Some(status) = &self.repository_status {
-                    let branch = status.branch.as_deref().unwrap_or("Detached HEAD");
-                    let state = if status.dirty { "Changes" } else { "Clean" };
-                    ui.monospace(format!("{branch} · {state}"));
-                    if let Some(upstream) = &status.upstream {
-                        ui.label(format!("Upstream {upstream}"));
-                    } else if status.branch.is_some() {
-                        ui.label("No upstream");
+                });
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("File");
+                    ui.add(
+                        TextEdit::singleline(&mut self.path)
+                            .hint_text("Path relative to the workspace")
+                            .desired_width(360.0),
+                    );
+                    if ui.button("Open").clicked() {
+                        self.open();
                     }
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.label("Repository");
-                ui.add(
-                    TextEdit::singleline(&mut self.repository_path)
-                        .hint_text("Local Git repository path")
-                        .desired_width(260.0),
-                );
-                if ui
-                    .add_enabled(
-                        !self.repository_path.trim().is_empty(),
-                        egui::Button::new("Attach"),
-                    )
-                    .clicked()
-                {
-                    let path = self.project.join(self.repository_path.trim());
-                    self.message = self.workspace.attach(path).err();
-                }
-                if self.repositories.contains(&self.project) && ui.button("Refresh Git").clicked() {
-                    self.message = self.workspace.inspect(self.project.clone()).err();
-                }
-            });
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.label("File");
-                ui.add(
-                    TextEdit::singleline(&mut self.path)
-                        .hint_text("Path relative to the workspace")
-                        .desired_width(360.0),
-                );
-                if ui.button("Open").clicked() {
-                    self.open();
-                }
-                let dirty = self.document.as_ref().is_some_and(Document::dirty);
-                if ui.add_enabled(dirty, egui::Button::new("Save")).clicked() {
-                    self.save();
-                }
-                let attached = self.repositories.contains(&self.project);
-                ui.add_enabled_ui(attached, |ui| {
-                    for (panel, label) in [
-                        (FilePanel::Browse, "Files"),
-                        (FilePanel::Changes, "Changed files"),
-                    ] {
-                        if ui
-                            .selectable_label(self.file_panel == Some(panel), label)
-                            .clicked()
-                        {
-                            self.toggle_file_panel(panel);
+                    let dirty = self.document.as_ref().is_some_and(Document::dirty);
+                    if ui.add_enabled(dirty, egui::Button::new("Save")).clicked() {
+                        self.save();
+                    }
+                    let attached = self.repositories.contains(&self.project);
+                    ui.add_enabled_ui(attached, |ui| {
+                        for (panel, label) in [
+                            (FilePanel::Browse, "Files"),
+                            (FilePanel::Changes, "Changed files"),
+                        ] {
+                            if ui
+                                .selectable_label(self.file_panel == Some(panel), label)
+                                .clicked()
+                            {
+                                self.toggle_file_panel(panel);
+                            }
                         }
-                    }
-                })
-                .response
-                .on_disabled_hover_text("Attach a Git repository to view its files.");
+                    })
+                    .response
+                    .on_disabled_hover_text("Attach a Git repository to view its files.");
+                });
+                if let Some(message) = &self.message {
+                    ui.colored_label(Color32::from_rgb(247, 170, 141), message);
+                }
+                ui.add_space(5.0);
             });
-            if let Some(message) = &self.message {
-                ui.colored_label(Color32::from_rgb(247, 170, 141), message);
-            }
-            ui.add_space(5.0);
-        });
         let terminal_panel = if self.terminals.contains_key(&self.project) {
+            let max_height = (ui.available_height() * 0.45).max(152.0);
             egui::Panel::bottom("terminal-open")
                 .resizable(true)
-                .min_size(174.0)
+                .default_size(222.0)
+                .min_size(152.0)
+                .max_size(max_height)
         } else {
             egui::Panel::bottom("terminal-closed").resizable(false)
         };
-        terminal_panel.show_inside(ui, |ui| self.show_terminal(ui));
+        terminal_panel
+            .frame(theme::chrome())
+            .show_inside(ui, |ui| self.show_terminal(ui));
         if let Some(panel) = self.file_panel {
+            let max_width = (ui.available_width() * 0.29).clamp(170.0, 360.0);
             egui::Panel::left("repository-files")
+                .frame(theme::chrome())
                 .default_size(225.0)
+                .size_range(145.0..=max_width)
                 .resizable(true)
                 .show_inside(ui, |ui| match panel {
                     FilePanel::Browse => self.show_file_tree(ui),
                     FilePanel::Changes => self.show_changed_files(ui),
                 });
         }
-        egui::CentralPanel::default().show_inside(ui, |ui| {
-            if self.view == WorkspaceView::Decisions {
-                let source = self
-                    .repositories
-                    .contains(&self.project)
-                    .then_some(self.project.as_path());
-                self.decisions.show(ui, source, &self.workspace);
-            } else if self.view == WorkspaceView::Home {
-                home::show(
-                    ui,
-                    &self.repositories,
-                    self.activity.as_ref(),
-                    &mut self.calendar_selection,
-                );
-            } else if let Some(document) = &mut self.document {
-                let mut changed = false;
-                let mut compare = false;
-                let mut clear_comparison = false;
-                let mut save_over_disk = false;
-                ui.columns(2, |panes| {
-                    panes[0].strong(
-                        document
-                            .path
-                            .file_name()
-                            .unwrap_or_default()
-                            .to_string_lossy(),
+        egui::CentralPanel::default()
+            .frame(theme::content())
+            .show_inside(ui, |ui| {
+                if self.view == WorkspaceView::Decisions {
+                    let source = self
+                        .repositories
+                        .contains(&self.project)
+                        .then_some(self.project.as_path());
+                    self.decisions.show(ui, source, &self.workspace);
+                } else if self.view == WorkspaceView::Home {
+                    home::show(
+                        ui,
+                        &self.repositories,
+                        self.activity.as_ref(),
+                        &mut self.calendar_selection,
                     );
-                    if document.dirty() {
-                        panes[0].label("Unsaved changes");
-                    }
-                    let found = self
-                        .find
-                        .show(&mut panes[0], &document.text, find_requested);
-                    let syntax = self.syntax.update(&context, &document.path, &document.text);
-                    egui::ScrollArea::both()
-                        .id_salt("editor")
-                        .show(&mut panes[0], |ui| {
-                            let reveal = found
-                                .as_ref()
-                                .filter(|found| found.reveal)
-                                .map(|found| document.text[..found.range.start].chars().count());
-                            let mut layout = |ui: &egui::Ui, text: &dyn egui::TextBuffer, width| {
-                                syntax::layout(
-                                    ui,
-                                    text.as_str(),
-                                    width,
-                                    syntax,
-                                    found.as_ref().map(|found| &found.range),
-                                )
-                            };
-                            let editor = TextEdit::multiline(&mut document.text)
-                                .code_editor()
-                                .desired_width(f32::INFINITY);
-                            let output = if found.is_some() || syntax.is_some() {
-                                editor.layouter(&mut layout).show(ui)
-                            } else {
-                                editor.show(ui)
-                            };
-                            changed = output.response.changed();
-                            if let Some(index) = reveal {
-                                let cursor = egui::text::CCursor::new(index);
-                                let row = output.galley.pos_from_cursor(cursor);
-                                ui.scroll_to_rect(row.translate(output.galley_pos.to_vec2()), None);
-                            }
-                        });
-                    panes[1].horizontal_wrapped(|ui| {
-                        let label = if self.disk_comparison.is_some() {
-                            "Refresh disk"
-                        } else {
-                            "Compare with disk"
-                        };
-                        compare = ui
-                            .add_enabled(
-                                !matches!(self.disk_comparison, Some(DiskComparison::Loading(_))),
-                                egui::Button::new(label),
-                            )
-                            .clicked();
-                        if self.disk_comparison.is_some() {
-                            clear_comparison = ui.button("Return to review diff").clicked();
+                } else if let Some(document) = &mut self.document {
+                    let mut changed = false;
+                    let mut compare = false;
+                    let mut clear_comparison = false;
+                    let mut save_over_disk = false;
+                    ui.columns(2, |panes| {
+                        panes[0].heading(
+                            document
+                                .path
+                                .file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy(),
+                        );
+                        if document.dirty() {
+                            panes[0].label("Unsaved changes");
                         }
-                    });
-                    match &self.disk_comparison {
-                        Some(DiskComparison::Ready(disk)) => {
-                            panes[1].strong("Changes against the disk snapshot");
-                            if document.dirty() && *disk != document.saved {
-                                save_over_disk = panes[1]
-                                    .horizontal(|ui| {
-                                        ui.button("Save over compared version").clicked()
-                                    })
-                                    .inner;
-                            }
-                        }
-                        Some(DiskComparison::Loading(_)) => {
-                            panes[1].label("Reading the file on disk…");
-                            return;
-                        }
-                        Some(DiskComparison::Unavailable(error)) => {
-                            panes[1].label(format!("Could not compare with disk. {error}"));
-                        }
-                        None => {}
-                    }
-                    if !matches!(self.disk_comparison, Some(DiskComparison::Ready(_))) {
-                        match &self.diff_base {
-                            DiffBase::Opening => {
-                                panes[1].strong("Changes since opening");
-                            }
-                            DiffBase::Loading => {
-                                panes[1].label("Reading Git revision…");
-                                return;
-                            }
-                            DiffBase::Revision(Some(revision)) => {
-                                panes[1]
-                                    .strong(format!("Changes against commit · {}", &revision[..12]))
-                                    .on_hover_text(revision);
-                            }
-                            DiffBase::Revision(None) => {
-                                panes[1].strong("Changes against empty history");
-                            }
-                            DiffBase::Unavailable(error) => {
-                                panes[1].strong("Changes since opening");
-                                panes[1].label(format!("Git base unavailable. {error}"));
-                            }
-                        }
-                    }
-                    egui::ScrollArea::both()
-                        .id_salt("diff")
-                        .show(&mut panes[1], |ui| {
-                            if !self.diff.iter().any(|(tag, _)| *tag != ChangeTag::Equal) {
-                                ui.label("No changes.");
-                            } else {
-                                ui.spacing_mut().item_spacing.y = 0.0;
-                                for (tag, text) in &self.diff {
-                                    let (prefix, color) = match tag {
-                                        ChangeTag::Delete => {
-                                            ("−", Color32::from_rgb(249, 166, 161))
-                                        }
-                                        ChangeTag::Insert => {
-                                            ("+", Color32::from_rgb(151, 224, 182))
-                                        }
-                                        ChangeTag::Equal => (" ", Color32::from_gray(175)),
+                        let found = self
+                            .find
+                            .show(&mut panes[0], &document.text, find_requested);
+                        let syntax = self.syntax.update(&context, &document.path, &document.text);
+                        egui::ScrollArea::both()
+                            .id_salt("editor")
+                            .show(&mut panes[0], |ui| {
+                                let reveal =
+                                    found.as_ref().filter(|found| found.reveal).map(|found| {
+                                        document.text[..found.range.start].chars().count()
+                                    });
+                                let mut layout =
+                                    |ui: &egui::Ui, text: &dyn egui::TextBuffer, width| {
+                                        syntax::layout(
+                                            ui,
+                                            text.as_str(),
+                                            width,
+                                            syntax,
+                                            found.as_ref().map(|found| &found.range),
+                                        )
                                     };
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "{prefix} {}",
-                                            text.trim_end_matches(['\r', '\n'])
-                                        ))
-                                        .monospace()
-                                        .color(color),
+                                let row_height = ui.text_style_height(&egui::TextStyle::Monospace);
+                                let rows =
+                                    (ui.available_height() / row_height).clamp(4.0, 80.0) as usize;
+                                let editor = TextEdit::multiline(&mut document.text)
+                                    .desired_rows(rows)
+                                    .code_editor()
+                                    .desired_width(f32::INFINITY);
+                                let output = if found.is_some() || syntax.is_some() {
+                                    editor.layouter(&mut layout).show(ui)
+                                } else {
+                                    editor.show(ui)
+                                };
+                                changed = output.response.changed();
+                                if let Some(index) = reveal {
+                                    let cursor = egui::text::CCursor::new(index);
+                                    let row = output.galley.pos_from_cursor(cursor);
+                                    ui.scroll_to_rect(
+                                        row.translate(output.galley_pos.to_vec2()),
+                                        None,
                                     );
                                 }
+                            });
+                        panes[1].heading("Diff");
+                        panes[1].horizontal_wrapped(|ui| {
+                            let label = if self.disk_comparison.is_some() {
+                                "Refresh disk"
+                            } else {
+                                "Compare with disk"
+                            };
+                            compare = ui
+                                .add_enabled(
+                                    !matches!(
+                                        self.disk_comparison,
+                                        Some(DiskComparison::Loading(_))
+                                    ),
+                                    egui::Button::new(label),
+                                )
+                                .clicked();
+                            if self.disk_comparison.is_some() {
+                                clear_comparison = ui.button("Return to review diff").clicked();
                             }
                         });
-                });
-                if save_over_disk {
-                    if let Some(DiskComparison::Ready(disk)) = &self.disk_comparison {
-                        self.message = document
-                            .save_over_snapshot(disk)
-                            .err()
-                            .map(|error| error.to_string());
-                        if self.message.is_none() {
-                            self.disk_comparison = None;
+                        match &self.disk_comparison {
+                            Some(DiskComparison::Ready(disk)) => {
+                                panes[1].strong("Changes against the disk snapshot");
+                                if document.dirty() && *disk != document.saved {
+                                    save_over_disk = panes[1]
+                                        .horizontal(|ui| {
+                                            ui.button("Save over compared version").clicked()
+                                        })
+                                        .inner;
+                                }
+                            }
+                            Some(DiskComparison::Loading(_)) => {
+                                panes[1].label("Reading the file on disk…");
+                                return;
+                            }
+                            Some(DiskComparison::Unavailable(error)) => {
+                                panes[1].label(format!("Could not compare with disk. {error}"));
+                            }
+                            None => {}
                         }
+                        if !matches!(self.disk_comparison, Some(DiskComparison::Ready(_))) {
+                            match &self.diff_base {
+                                DiffBase::Opening => {
+                                    panes[1].strong("Changes since opening");
+                                }
+                                DiffBase::Loading => {
+                                    panes[1].label("Reading Git revision…");
+                                    return;
+                                }
+                                DiffBase::Revision(Some(revision)) => {
+                                    panes[1].horizontal_wrapped(|ui| {
+                                        ui.strong("Changes against commit");
+                                        ui.monospace(&revision[..12]).on_hover_text(revision);
+                                    });
+                                }
+                                DiffBase::Revision(None) => {
+                                    panes[1].strong("Changes against empty history");
+                                }
+                                DiffBase::Unavailable(error) => {
+                                    panes[1].strong("Changes since opening");
+                                    panes[1].label(format!("Git base unavailable. {error}"));
+                                }
+                            }
+                        }
+                        egui::ScrollArea::both()
+                            .id_salt("diff")
+                            .show(&mut panes[1], |ui| {
+                                if !self.diff.iter().any(|(tag, _)| *tag != ChangeTag::Equal) {
+                                    ui.label("No changes.");
+                                } else {
+                                    ui.spacing_mut().item_spacing.y = 0.0;
+                                    for (tag, text) in &self.diff {
+                                        let (prefix, color) = match tag {
+                                            ChangeTag::Delete => {
+                                                ("−", Color32::from_rgb(249, 166, 161))
+                                            }
+                                            ChangeTag::Insert => {
+                                                ("+", Color32::from_rgb(151, 224, 182))
+                                            }
+                                            ChangeTag::Equal => (" ", Color32::from_gray(175)),
+                                        };
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{prefix} {}",
+                                                text.trim_end_matches(['\r', '\n'])
+                                            ))
+                                            .monospace()
+                                            .color(color),
+                                        );
+                                    }
+                                }
+                            });
+                    });
+                    if save_over_disk {
+                        if let Some(DiskComparison::Ready(disk)) = &self.disk_comparison {
+                            self.message = document
+                                .save_over_snapshot(disk)
+                                .err()
+                                .map(|error| error.to_string());
+                            if self.message.is_none() {
+                                self.disk_comparison = None;
+                            }
+                            self.update_diff();
+                        }
+                    } else if compare {
+                        self.compare_disk();
+                    } else if clear_comparison {
+                        self.disk_comparison = None;
                         self.update_diff();
+                    } else if changed {
+                        self.update_diff();
+                        context.request_repaint();
                     }
-                } else if compare {
-                    self.compare_disk();
-                } else if clear_comparison {
-                    self.disk_comparison = None;
-                    self.update_diff();
-                } else if changed {
-                    self.update_diff();
-                    context.request_repaint();
+                } else {
+                    ui.heading("Review a file");
+                    ui.label("Open a text file to edit it and inspect your changes beside it.");
                 }
-            } else {
-                ui.heading("Review a file");
-                ui.label("Open a text file to edit it and inspect your changes beside it.");
-            }
-        });
+            });
         self.assistant_status.show(&context, &self.project);
     }
 }
