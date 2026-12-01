@@ -11,6 +11,8 @@ mod jira_issue;
 mod project_rules;
 mod prometheus_preflight;
 mod prometheus_report;
+#[cfg(target_os = "linux")]
+mod prometheus_run;
 mod smoke;
 mod syntax;
 mod terminal;
@@ -887,7 +889,14 @@ impl eframe::App for ArcDesktop {
                             .repositories
                             .contains(&self.project)
                             .then_some(self.project.as_path());
-                        self.prometheus_preflight.show(ui, project);
+                        let commit = self
+                            .repository_status
+                            .as_ref()
+                            .filter(|status| Some(status.root.as_path()) == project)
+                            .and_then(|status| status.head.as_deref());
+                        egui::ScrollArea::vertical()
+                            .id_salt("prometheus-preflight")
+                            .show(ui, |ui| self.prometheus_preflight.show(ui, project, commit));
                         return;
                     }
                     let status = self.repository_status.as_ref().filter(|status| {
