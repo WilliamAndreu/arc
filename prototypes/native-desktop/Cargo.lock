@@ -220,6 +220,7 @@ dependencies = [
 name = "arc-workspace"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "ring",
  "rusqlite",
  "serde",
