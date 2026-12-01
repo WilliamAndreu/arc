@@ -1,5 +1,7 @@
 //! Local inference of repository and work-item links.
 
+pub mod github;
+
 use url::Url;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

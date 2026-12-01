@@ -5,6 +5,7 @@ mod decisions;
 mod document;
 mod file_tree;
 mod find;
+mod github_review;
 mod home;
 mod project_rules;
 mod smoke;
@@ -23,6 +24,7 @@ use document::Document;
 use eframe::egui::{self, Color32, RichText, TextEdit};
 use file_tree::FileTree;
 use find::FindInFile;
+use github_review::GitHubReview;
 use similar::{ChangeTag, TextDiff};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -40,6 +42,7 @@ enum WorkspaceView {
     Review,
     Decisions,
     Verification,
+    GitHub,
 }
 
 enum DiffBase {
@@ -91,6 +94,7 @@ struct ArcDesktop {
     view: WorkspaceView,
     decisions: Decisions,
     verification: VerificationView,
+    github_review: GitHubReview,
     activity: Option<[u32; 84]>,
     verification_attention: Option<Result<Vec<SavedVerification>, String>>,
     calendar_selection: usize,
@@ -130,6 +134,7 @@ impl ArcDesktop {
             view: WorkspaceView::Home,
             decisions: Decisions::default(),
             verification: VerificationView::default(),
+            github_review: GitHubReview::default(),
             activity: None,
             verification_attention: None,
             calendar_selection: 83,
@@ -713,6 +718,7 @@ impl eframe::App for ArcDesktop {
                     {
                         self.verification.refresh(&self.project, &self.workspace);
                     }
+                    ui.selectable_value(&mut self.view, WorkspaceView::GitHub, "GitHub");
                     let mut selected = None;
                     egui::ComboBox::from_id_salt("repositories")
                         .selected_text(
@@ -843,7 +849,13 @@ impl eframe::App for ArcDesktop {
         egui::CentralPanel::default()
             .frame(theme::content())
             .show_inside(ui, |ui| {
-                if self.view == WorkspaceView::Verification {
+                if self.view == WorkspaceView::GitHub {
+                    let root = self
+                        .repositories
+                        .contains(&self.project)
+                        .then_some(self.project.as_path());
+                    self.github_review.show(ui, root);
+                } else if self.view == WorkspaceView::Verification {
                     let source = self
                         .repositories
                         .contains(&self.project)

@@ -180,7 +180,7 @@ pub fn inspect(directory: &Path) -> io::Result<RepositoryStatus> {
     Ok(parse_status(root, &status))
 }
 
-fn git(directory: &Path, arguments: &[&str]) -> io::Result<String> {
+pub(crate) fn git(directory: &Path, arguments: &[&str]) -> io::Result<String> {
     String::from_utf8(git_bytes(directory, arguments)?)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
