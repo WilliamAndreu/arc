@@ -37,6 +37,12 @@ enum DiffBase {
     Unavailable(String),
 }
 
+enum DiskComparison {
+    Loading(u64),
+    Ready(String),
+    Unavailable(String),
+}
+
 struct ArcDesktop {
     confirm_close: bool,
     close_approved: bool,
@@ -62,6 +68,8 @@ struct ArcDesktop {
     diff_base: DiffBase,
     review_request_id: u64,
     find: FindInFile,
+    disk_comparison: Option<DiskComparison>,
+    disk_request_id: u64,
 }
 
 impl ArcDesktop {
@@ -96,6 +104,8 @@ impl ArcDesktop {
             diff_base: DiffBase::Opening,
             review_request_id: 0,
             find: FindInFile::default(),
+            disk_comparison: None,
+            disk_request_id: 0,
         }
     }
 
@@ -104,9 +114,13 @@ impl ArcDesktop {
             .document
             .as_ref()
             .map(|document| {
+                let base = match &self.disk_comparison {
+                    Some(DiskComparison::Ready(text)) => text,
+                    _ => &document.original,
+                };
                 TextDiff::configure()
                     .timeout(Duration::from_millis(20))
-                    .diff_lines(&document.original, &document.text)
+                    .diff_lines(base, &document.text)
                     .iter_all_changes()
                     .map(|change| (change.tag(), change.value().to_owned()))
                     .collect()
@@ -135,6 +149,7 @@ impl ArcDesktop {
                 self.message = None;
                 self.view = WorkspaceView::Review;
                 self.diff_base = DiffBase::Opening;
+                self.disk_comparison = None;
                 if from_review {
                     self.review_request_id += 1;
                     self.diff_base = match self.workspace.review_base(
@@ -155,6 +170,22 @@ impl ArcDesktop {
     fn save(&mut self) {
         if let Some(document) = self.document.as_mut().filter(|document| document.dirty()) {
             self.message = document.save().err().map(|error| error.to_string());
+        }
+    }
+
+    fn compare_disk(&mut self) {
+        if let Some(document) = &self.document {
+            self.disk_request_id += 1;
+            self.disk_comparison = Some(
+                match self
+                    .workspace
+                    .compare_disk(self.disk_request_id, document.path.clone())
+                {
+                    Ok(()) => DiskComparison::Loading(self.disk_request_id),
+                    Err(error) => DiskComparison::Unavailable(error),
+                },
+            );
+            self.update_diff();
         }
     }
 
@@ -252,6 +283,16 @@ impl ArcDesktop {
                     }
                 }
                 Ok(WorkspaceEvent::ReviewBase(..)) => {}
+                Ok(WorkspaceEvent::DiskVersion(id, result)) => {
+                    if matches!(self.disk_comparison, Some(DiskComparison::Loading(pending)) if id == pending)
+                    {
+                        self.disk_comparison = Some(match result {
+                            Ok(text) => DiskComparison::Ready(text),
+                            Err(error) => DiskComparison::Unavailable(error),
+                        });
+                        self.update_diff();
+                    }
+                }
                 Err(message) => self.message = Some(message),
             }
         }
@@ -269,6 +310,7 @@ impl ArcDesktop {
         self.document = None;
         self.diff.clear();
         self.diff_base = DiffBase::Opening;
+        self.disk_comparison = None;
         self.path.clear();
         self.branch_status = None;
         self.message = None;
@@ -603,6 +645,9 @@ impl eframe::App for ArcDesktop {
                 );
             } else if let Some(document) = &mut self.document {
                 let mut changed = false;
+                let mut compare = false;
+                let mut clear_comparison = false;
+                let mut save_over_disk = false;
                 ui.columns(2, |panes| {
                     panes[0].strong(
                         document
@@ -647,25 +692,63 @@ impl eframe::App for ArcDesktop {
                                 ui.scroll_to_rect(row.translate(output.galley_pos.to_vec2()), None);
                             }
                         });
-                    match &self.diff_base {
-                        DiffBase::Opening => {
-                            panes[1].strong("Changes since opening");
+                    panes[1].horizontal_wrapped(|ui| {
+                        let label = if self.disk_comparison.is_some() {
+                            "Refresh disk"
+                        } else {
+                            "Compare with disk"
+                        };
+                        compare = ui
+                            .add_enabled(
+                                !matches!(self.disk_comparison, Some(DiskComparison::Loading(_))),
+                                egui::Button::new(label),
+                            )
+                            .clicked();
+                        if self.disk_comparison.is_some() {
+                            clear_comparison = ui.button("Return to review diff").clicked();
                         }
-                        DiffBase::Loading => {
-                            panes[1].label("Reading Git revision…");
+                    });
+                    match &self.disk_comparison {
+                        Some(DiskComparison::Ready(disk)) => {
+                            panes[1].strong("Changes against the disk snapshot");
+                            if document.dirty() && *disk != document.saved {
+                                save_over_disk = panes[1]
+                                    .horizontal(|ui| {
+                                        ui.button("Save over compared version").clicked()
+                                    })
+                                    .inner;
+                            }
+                        }
+                        Some(DiskComparison::Loading(_)) => {
+                            panes[1].label("Reading the file on disk…");
                             return;
                         }
-                        DiffBase::Revision(Some(revision)) => {
-                            panes[1]
-                                .strong(format!("Changes against commit · {}", &revision[..12]))
-                                .on_hover_text(revision);
+                        Some(DiskComparison::Unavailable(error)) => {
+                            panes[1].label(format!("Could not compare with disk. {error}"));
                         }
-                        DiffBase::Revision(None) => {
-                            panes[1].strong("Changes against empty history");
-                        }
-                        DiffBase::Unavailable(error) => {
-                            panes[1].strong("Changes since opening");
-                            panes[1].label(format!("Git base unavailable. {error}"));
+                        None => {}
+                    }
+                    if !matches!(self.disk_comparison, Some(DiskComparison::Ready(_))) {
+                        match &self.diff_base {
+                            DiffBase::Opening => {
+                                panes[1].strong("Changes since opening");
+                            }
+                            DiffBase::Loading => {
+                                panes[1].label("Reading Git revision…");
+                                return;
+                            }
+                            DiffBase::Revision(Some(revision)) => {
+                                panes[1]
+                                    .strong(format!("Changes against commit · {}", &revision[..12]))
+                                    .on_hover_text(revision);
+                            }
+                            DiffBase::Revision(None) => {
+                                panes[1].strong("Changes against empty history");
+                            }
+                            DiffBase::Unavailable(error) => {
+                                panes[1].strong("Changes since opening");
+                                panes[1].label(format!("Git base unavailable. {error}"));
+                            }
                         }
                     }
                     egui::ScrollArea::both()
@@ -697,7 +780,23 @@ impl eframe::App for ArcDesktop {
                             }
                         });
                 });
-                if changed {
+                if save_over_disk {
+                    if let Some(DiskComparison::Ready(disk)) = &self.disk_comparison {
+                        self.message = document
+                            .save_over_snapshot(disk)
+                            .err()
+                            .map(|error| error.to_string());
+                        if self.message.is_none() {
+                            self.disk_comparison = None;
+                        }
+                        self.update_diff();
+                    }
+                } else if compare {
+                    self.compare_disk();
+                } else if clear_comparison {
+                    self.disk_comparison = None;
+                    self.update_diff();
+                } else if changed {
                     self.update_diff();
                     context.request_repaint();
                 }

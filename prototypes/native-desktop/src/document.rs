@@ -41,6 +41,15 @@ fn read_text(path: &Path) -> io::Result<String> {
     Ok(text)
 }
 
+pub fn compare_disk(path: &Path) -> io::Result<String> {
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Err(io::Error::other(
+            "The file on disk is no longer a regular file",
+        ));
+    }
+    read_text(path)
+}
+
 impl Document {
     pub fn open(path: &Path) -> io::Result<Self> {
         Self::open_resolved(fs::canonicalize(path)?)
@@ -70,6 +79,14 @@ impl Document {
     }
 
     pub fn save(&mut self) -> io::Result<()> {
+        self.save_checked(None)
+    }
+
+    pub fn save_over_snapshot(&mut self, known_disk: &str) -> io::Result<()> {
+        self.save_checked(Some(known_disk))
+    }
+
+    fn save_checked(&mut self, known_disk: Option<&str>) -> io::Result<()> {
         if self.text.len() as u64 > MAX_BYTES || self.text.contains('\0') {
             return Err(io::Error::other(
                 "Save requires UTF-8 text within the 512 KiB prototype limit",
@@ -80,7 +97,8 @@ impl Document {
             .parent()
             .ok_or_else(|| io::Error::other("Missing parent folder"))?;
         let metadata = fs::symlink_metadata(&self.path)?;
-        if !metadata.is_file() || read_text(&self.path)? != self.saved {
+        let expected = known_disk.unwrap_or(&self.saved);
+        if !metadata.is_file() || read_text(&self.path)? != expected {
             return Err(io::Error::other(
                 "This file changed on disk. Keep your edits and compare them before saving.",
             ));
@@ -91,7 +109,7 @@ impl Document {
             .set_permissions(metadata.permissions())?;
         replacement.write_all(self.text.as_bytes())?;
         replacement.as_file().sync_all()?;
-        if !fs::symlink_metadata(&self.path)?.is_file() || read_text(&self.path)? != self.saved {
+        if !fs::symlink_metadata(&self.path)?.is_file() || read_text(&self.path)? != expected {
             return Err(io::Error::other("This file changed while saving"));
         }
         replacement.persist(&self.path)?;
@@ -143,7 +161,30 @@ mod tests {
         document.text = "mine".to_owned();
         fs::write(&path, "theirs").unwrap();
         assert!(document.save().is_err());
+        assert_eq!(compare_disk(&path).unwrap(), "theirs");
         assert_eq!(fs::read_to_string(path).unwrap(), "theirs");
+        assert_eq!(document.text, "mine");
         assert!(document.dirty());
+    }
+
+    #[test]
+    fn saves_over_only_the_external_version_the_user_compared() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("sample.rs");
+        fs::write(&path, "old").unwrap();
+        let mut document = Document::open(&path).unwrap();
+        document.text = "mine".to_owned();
+
+        fs::write(&path, "external").unwrap();
+        let seen = compare_disk(&path).unwrap();
+        fs::write(&path, "later").unwrap();
+        assert!(document.save_over_snapshot(&seen).is_err());
+        assert_eq!(compare_disk(&path).unwrap(), "later");
+        assert!(document.dirty());
+
+        let seen = compare_disk(&path).unwrap();
+        document.save_over_snapshot(&seen).unwrap();
+        assert_eq!(compare_disk(&path).unwrap(), "mine");
+        assert!(!document.dirty());
     }
 }
