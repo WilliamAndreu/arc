@@ -1,6 +1,6 @@
 # Arc native desktop prototype
 
-This experiment evaluates eframe and egui with the Glow renderer and a native PTY. It opens a native desktop window on Windows, Linux, or macOS.
+This experiment evaluates eframe and egui with a native PTY. The preview uses Direct3D 12 on Windows and Glow on Linux and macOS. The Windows preview can start on systems that provide Direct3D 12 with only legacy OpenGL support.
 
 Run the prototype from a repository directory:
 
