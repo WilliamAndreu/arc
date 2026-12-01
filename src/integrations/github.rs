@@ -1,126 +1,25 @@
 //! Read-only review and check summaries from public GitHub repositories.
 
-use super::{repository_link, GitHost};
+use super::review::{ChecksState, ReviewOverview, ReviewState, ReviewSummary, ReviewTarget};
 use crate::git;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::io;
-use std::path::Path;
 use std::time::{Duration, SystemTime};
 use url::Url;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ReviewTarget {
-    owner: String,
-    repository: String,
-    pub branch: String,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum ReviewState {
-    Draft,
-    AwaitingReview,
-    Approved,
-    ChangesRequested,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum ChecksState {
-    NoneReported,
-    Pending,
-    Passed,
-    Complete,
-    Failed,
-    Unavailable,
-}
-
-#[derive(Debug)]
-pub struct ReviewSummary {
-    pub number: u64,
-    pub title: String,
-    pub url: Url,
-    pub state: Option<ReviewState>,
-    pub checks: ChecksState,
-    pub head_revision: Option<String>,
-}
-
-#[derive(Debug)]
-pub struct ReviewOverview {
-    pub target: ReviewTarget,
-    pub review: Option<ReviewSummary>,
-    pub fetched_at: SystemTime,
-}
-
 impl ReviewTarget {
-    pub fn from_repository(root: &Path) -> io::Result<Self> {
-        let status = git::inspect(root)?;
-        let branch = status
-            .branch
-            .ok_or_else(|| io::Error::other("Check out a branch to look up its GitHub review"))?;
-        let reference = format!("refs/heads/{branch}");
-        let upstream = git::git(
-            &status.root,
-            &[
-                "for-each-ref",
-                "--format=%(upstream:remotename)%00%(upstream:remoteref)",
-                &reference,
-            ],
-        )?;
-        let (remote, remote_branch) = upstream
-            .trim_end_matches(['\r', '\n'])
-            .split_once('\0')
-            .unwrap_or_default();
-        let (remote, branch) = if remote.is_empty() {
-            ("origin", branch)
-        } else {
-            let branch = remote_branch
-                .strip_prefix("refs/heads/")
-                .filter(|branch| !branch.is_empty())
-                .ok_or_else(|| io::Error::other("The branch upstream is not a remote branch"))?;
-            (remote, branch.to_owned())
-        };
-        let address = git::git(&status.root, &["remote", "get-url", "--", remote])
-            .map_err(|_| io::Error::other("Could not read the branch's Git remote"))?;
-        Self::from_remote(address.trim_end_matches(['\r', '\n']), branch)
-            .ok_or_else(|| io::Error::other("Choose a branch linked to a github.com repository"))
-    }
-
-    fn from_remote(remote: &str, branch: String) -> Option<Self> {
-        let link = repository_link(remote, &[])?;
-        if link.provider != GitHost::GitHub || link.host != "github.com" || link.port.is_some() {
-            return None;
-        }
-        let (owner, repository) = link.path.split_once('/')?;
-        let valid_segment = |segment: &str| {
-            !matches!(segment, "" | "." | "..")
-                && segment
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
-        };
-        if !valid_segment(owner) || !valid_segment(repository) {
-            return None;
-        }
-        Some(Self {
-            owner: owner.to_owned(),
-            repository: repository.to_owned(),
-            branch,
-        })
-    }
-
-    pub fn repository_name(&self) -> String {
-        format!("{}/{}", self.owner, self.repository)
-    }
-
     fn api_url(&self, tail: &[&str]) -> Url {
         let mut url = Url::parse("https://api.github.com/").expect("fixed GitHub API origin");
         url.path_segments_mut()
             .expect("GitHub API paths")
-            .extend(["repos", &self.owner, &self.repository])
+            .push("repos")
+            .extend(self.repository.split('/'))
             .extend(tail);
         url
     }
 
-    pub fn fetch(self) -> io::Result<ReviewOverview> {
+    fn fetch_github(self) -> io::Result<ReviewOverview> {
         let agent = ureq::Agent::new_with_config(
             ureq::Agent::config_builder()
                 .https_only(true)
@@ -130,7 +29,14 @@ impl ReviewTarget {
         );
         let mut url = self.api_url(&["pulls"]);
         url.query_pairs_mut()
-            .append_pair("head", &format!("{}:{}", self.owner, self.branch))
+            .append_pair(
+                "head",
+                &format!(
+                    "{}:{}",
+                    self.repository.split('/').next().expect("GitHub owner"),
+                    self.branch
+                ),
+            )
             .append_pair("state", "open")
             .append_pair("sort", "updated")
             .append_pair("per_page", "1");
@@ -170,8 +76,8 @@ impl ReviewTarget {
             ChecksState::Unavailable
         };
         let url = Url::parse(&format!(
-            "https://github.com/{}/{}/pull/{number}",
-            self.owner, self.repository
+            "https://github.com/{}/pull/{number}",
+            self.repository
         ))
         .expect("validated GitHub repository and numeric pull request");
         ReviewSummary {
@@ -183,6 +89,10 @@ impl ReviewTarget {
             head_revision,
         }
     }
+}
+
+pub(super) fn fetch(target: ReviewTarget) -> io::Result<ReviewOverview> {
+    target.fetch_github()
 }
 
 fn get<T: serde::de::DeserializeOwned>(agent: &ureq::Agent, url: &Url) -> io::Result<T> {

@@ -1,4 +1,5 @@
-use arc_workspace::integrations::github::{ChecksState, ReviewOverview, ReviewState, ReviewTarget};
+use arc_workspace::integrations::review::{ChecksState, ReviewOverview, ReviewState, ReviewTarget};
+use arc_workspace::integrations::GitHost;
 use eframe::egui;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -9,20 +10,20 @@ type FetchResult = (PathBuf, Result<ReviewOverview, String>);
 const MAX_CACHED_REPOSITORIES: usize = 16;
 
 #[derive(Default)]
-pub struct GitHubReview {
+pub struct RemoteReview {
     pending: Option<Receiver<FetchResult>>,
     cached: VecDeque<(PathBuf, ReviewOverview)>,
     error: Option<(PathBuf, String)>,
 }
 
-impl GitHubReview {
+impl RemoteReview {
     fn refresh(&mut self, context: &egui::Context, root: &Path) {
         let project = root.to_path_buf();
         let context = context.clone();
         let (sender, receiver) = mpsc::sync_channel(1);
         self.error = None;
         match std::thread::Builder::new()
-            .name("github-review".to_owned())
+            .name("remote-review".to_owned())
             .spawn(move || {
                 let result = ReviewTarget::from_repository(&project)
                     .and_then(ReviewTarget::fetch)
@@ -34,7 +35,7 @@ impl GitHubReview {
             Err(_) => {
                 self.error = Some((
                     root.to_path_buf(),
-                    "Could not start the GitHub request.".to_owned(),
+                    "Could not start the review request.".to_owned(),
                 ))
             }
         }
@@ -58,29 +59,29 @@ impl GitHubReview {
                     self.pending = None;
                     if let Some(root) = root {
                         self.error =
-                            Some((root.to_path_buf(), "GitHub refresh interrupted.".to_owned()));
+                            Some((root.to_path_buf(), "Remote refresh interrupted.".to_owned()));
                     }
                 }
                 Err(mpsc::TryRecvError::Empty) => (),
             }
         }
-        ui.heading("GitHub review");
+        ui.heading("Remote review");
         let Some(root) = root else {
             ui.label("Attach a local Git repository to look up its review.");
             return;
         };
-        ui.label("Look up the selected branch in its public GitHub repository.");
+        ui.label("Look up the selected branch in its public GitHub or GitLab repository.");
         if ui
             .add_enabled(
                 self.pending.is_none(),
-                egui::Button::new("Refresh from GitHub"),
+                egui::Button::new("Refresh remote review"),
             )
             .clicked()
         {
             self.refresh(ui.ctx(), root);
         }
         if self.pending.is_some() {
-            ui.label("Reading GitHub…");
+            ui.label("Reading remote review…");
         }
         let error = self.error.as_ref().filter(|(path, _)| path == root);
         if let Some((_, error)) = error {
@@ -92,7 +93,15 @@ impl GitHubReview {
 
         ui.add_space(8.0);
         ui.separator();
-        ui.strong(overview.target.repository_name());
+        let provider = match overview.target.provider {
+            GitHost::GitHub => "GitHub",
+            GitHost::GitLab => "GitLab",
+            GitHost::Bitbucket => "Bitbucket",
+        };
+        ui.strong(format!(
+            "{provider} · {}",
+            overview.target.repository_name()
+        ));
         ui.monospace(&overview.target.branch);
         let age = overview.fetched_at.elapsed().unwrap_or_default().as_secs();
         let age = if age < 60 {
@@ -113,7 +122,7 @@ impl GitHubReview {
                 review.url.as_str(),
             );
             ui.label(match review.state {
-                Some(ReviewState::Draft) => "Draft pull request",
+                Some(ReviewState::Draft) => "Draft review",
                 Some(ReviewState::AwaitingReview) => "Awaiting review",
                 Some(ReviewState::Approved) => "Approval recorded",
                 Some(ReviewState::ChangesRequested) => "Changes requested",
@@ -121,20 +130,20 @@ impl GitHubReview {
             });
             ui.label(match review.checks {
                 ChecksState::NoneReported => "No check runs reported",
-                ChecksState::Pending => "Check runs in progress",
-                ChecksState::Passed => "Check runs passed",
-                ChecksState::Complete => "Check runs complete",
-                ChecksState::Failed => "Check runs need attention",
-                ChecksState::Unavailable => "Check run status unavailable",
+                ChecksState::Pending => "CI in progress",
+                ChecksState::Passed => "CI passed",
+                ChecksState::Complete => "CI complete",
+                ChecksState::Failed => "CI needs attention",
+                ChecksState::Unavailable => "CI status unavailable",
             });
             if let Some(revision) = &review.head_revision {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label("Pull request head");
+                    ui.label("Review head");
                     ui.monospace(&revision[..12]).on_hover_text(revision);
                 });
             }
         } else {
-            ui.label("No open pull request found for this branch.");
+            ui.label("No open review found for this branch.");
         }
     }
 }

@@ -25,7 +25,7 @@ use document::Document;
 use eframe::egui::{self, Color32, RichText, TextEdit};
 use file_tree::FileTree;
 use find::FindInFile;
-use github_review::GitHubReview;
+use github_review::RemoteReview;
 use jira_issue::JiraIssue;
 use similar::{ChangeTag, TextDiff};
 use std::collections::HashMap;
@@ -44,7 +44,7 @@ enum WorkspaceView {
     Review,
     Decisions,
     Verification,
-    GitHub,
+    RemoteReview,
     Jira,
 }
 
@@ -97,7 +97,7 @@ struct ArcDesktop {
     view: WorkspaceView,
     decisions: Decisions,
     verification: VerificationView,
-    github_review: GitHubReview,
+    remote_review: RemoteReview,
     jira_issue: JiraIssue,
     activity: Option<[u32; 84]>,
     verification_attention: Option<Result<Vec<SavedVerification>, String>>,
@@ -138,7 +138,7 @@ impl ArcDesktop {
             view: WorkspaceView::Home,
             decisions: Decisions::default(),
             verification: VerificationView::default(),
-            github_review: GitHubReview::default(),
+            remote_review: RemoteReview::default(),
             jira_issue: JiraIssue::default(),
             activity: None,
             verification_attention: None,
@@ -724,7 +724,11 @@ impl eframe::App for ArcDesktop {
                     {
                         self.verification.refresh(&self.project, &self.workspace);
                     }
-                    ui.selectable_value(&mut self.view, WorkspaceView::GitHub, "GitHub");
+                    ui.selectable_value(
+                        &mut self.view,
+                        WorkspaceView::RemoteReview,
+                        "Remote review",
+                    );
                     ui.selectable_value(&mut self.view, WorkspaceView::Jira, "Jira");
                     let mut selected = None;
                     egui::ComboBox::from_id_salt("repositories")
@@ -862,12 +866,12 @@ impl eframe::App for ArcDesktop {
                         .as_ref()
                         .and_then(|status| status.branch.as_deref());
                     self.jira_issue.show(ui, branch, &self.workspace);
-                } else if self.view == WorkspaceView::GitHub {
+                } else if self.view == WorkspaceView::RemoteReview {
                     let root = self
                         .repositories
                         .contains(&self.project)
                         .then_some(self.project.as_path());
-                    self.github_review.show(ui, root);
+                    self.remote_review.show(ui, root);
                 } else if self.view == WorkspaceView::Verification {
                     let source = self
                         .repositories
