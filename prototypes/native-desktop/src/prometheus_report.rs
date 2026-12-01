@@ -73,13 +73,6 @@ impl PrometheusReport {
                                 ui.label("Base commit");
                                 ui.monospace(&report.base_commit);
                             });
-                            ui.horizontal_wrapped(|ui| {
-                                let (message, matches) = project_base(project, &report.base_commit);
-                                ui.label(message);
-                                if matches && ui.button("Review local changes").clicked() {
-                                    open_project_changes = true;
-                                }
-                            });
                             ui.label(match &report.verification {
                                 Some(verification) if verification.passed => "Verification passed",
                                 Some(_) => "Verification failed",
@@ -89,6 +82,13 @@ impl PrometheusReport {
                             if let Some(design) = &report.design {
                                 show_review(ui, "Design review", design);
                             }
+                            ui.horizontal_wrapped(|ui| {
+                                let (message, matches) = project_base(project, &report.base_commit);
+                                ui.label(message);
+                                if matches && ui.button("Review local changes").clicked() {
+                                    open_project_changes = true;
+                                }
+                            });
                             ui.separator();
                             if report.tasks.is_empty() {
                                 ui.label("No tasks were reviewed.");
