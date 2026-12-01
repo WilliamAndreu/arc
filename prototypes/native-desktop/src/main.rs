@@ -9,6 +9,7 @@ mod home;
 mod project_rules;
 mod syntax;
 mod terminal;
+mod verification;
 mod workspace;
 
 use arc_workspace::assistant::Assistant;
@@ -25,6 +26,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use syntax::SyntaxHighlighting;
 use terminal::Terminal;
+use verification::VerificationView;
 use workspace::{Workspace, WorkspaceEvent};
 
 const MAX_OPEN_TERMINALS: usize = 4;
@@ -34,6 +36,7 @@ enum WorkspaceView {
     Home,
     Review,
     Decisions,
+    Verification,
 }
 
 enum DiffBase {
@@ -82,6 +85,7 @@ struct ArcDesktop {
     model: String,
     view: WorkspaceView,
     decisions: Decisions,
+    verification: VerificationView,
     activity: Option<[u32; 84]>,
     calendar_selection: usize,
     message: Option<String>,
@@ -121,6 +125,7 @@ impl ArcDesktop {
             model: String::new(),
             view: WorkspaceView::Home,
             decisions: Decisions::default(),
+            verification: VerificationView::default(),
             activity: None,
             calendar_selection: 83,
             message: None,
@@ -312,6 +317,22 @@ impl ArcDesktop {
                     }
                 }
                 Ok(WorkspaceEvent::ReviewBase(..)) => {}
+                Ok(WorkspaceEvent::VerificationLoaded(project, result)) => {
+                    if let Ok(snapshot) = &result {
+                        if snapshot.status.root == self.project {
+                            self.repository_status = Some(snapshot.status.clone());
+                        }
+                    }
+                    self.verification.loaded(&project, result);
+                }
+                Ok(WorkspaceEvent::VerificationRecorded(project, result)) => {
+                    if let Ok(snapshot) = &result {
+                        if snapshot.status.root == self.project {
+                            self.repository_status = Some(snapshot.status.clone());
+                        }
+                    }
+                    self.verification.recorded(&project, result);
+                }
                 Ok(WorkspaceEvent::DiskVersion(id, result)) => {
                     if matches!(self.disk_comparison, Some(DiskComparison::Loading(pending)) if id == pending)
                     {
@@ -626,6 +647,13 @@ impl eframe::App for ArcDesktop {
                 {
                     self.decisions.refresh(&self.workspace);
                 }
+                if ui
+                    .selectable_value(&mut self.view, WorkspaceView::Verification, "Verification")
+                    .changed()
+                    && self.repositories.contains(&self.project)
+                {
+                    self.verification.refresh(&self.project, &self.workspace);
+                }
                 ui.separator();
                 let mut selected = None;
                 egui::ComboBox::from_id_salt("repositories")
@@ -735,7 +763,14 @@ impl eframe::App for ArcDesktop {
                 });
         }
         egui::CentralPanel::default().show_inside(ui, |ui| {
-            if self.view == WorkspaceView::Decisions {
+            if self.view == WorkspaceView::Verification {
+                let source = self
+                    .repositories
+                    .contains(&self.project)
+                    .then_some(self.project.as_path());
+                let unsaved = self.document.as_ref().is_some_and(Document::dirty);
+                self.verification.show(ui, source, unsaved, &self.workspace);
+            } else if self.view == WorkspaceView::Decisions {
                 let source = self
                     .repositories
                     .contains(&self.project)

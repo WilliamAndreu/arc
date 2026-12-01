@@ -1,11 +1,15 @@
 //! Local SQLite persistence for work items.
 
+mod verification;
+
+pub use verification::SavedVerification;
+
 use crate::WorkItem;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 const MAX_DECISION_BYTES: usize = 4096;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -37,6 +41,9 @@ pub enum StorageError {
     MissingWorkItem,
     InvalidDecision,
     UnattachedDecisionSource,
+    InvalidVerification,
+    UnverifiedRevision,
+    UnattachedVerificationSource,
 }
 
 impl std::fmt::Display for StorageError {
@@ -53,6 +60,13 @@ impl std::fmt::Display for StorageError {
             Self::UnattachedDecisionSource => f.write_str(
                 "Attach the source repository to this work item before recording a decision",
             ),
+            Self::InvalidVerification => {
+                f.write_str("Enter a verification summary using 1 to 1024 UTF-8 bytes")
+            }
+            Self::UnverifiedRevision => f.write_str("Record verification from a clean Git commit"),
+            Self::UnattachedVerificationSource => {
+                f.write_str("Attach the repository to this work item before recording verification")
+            }
         }
     }
 }
@@ -116,6 +130,9 @@ impl WorkItemStore {
                  CREATE INDEX work_item_decisions_item ON work_item_decisions(work_item_id, id);
                  PRAGMA user_version = 3;",
             )?;
+        }
+        if version < 4 {
+            verification::migrate(&migration)?;
         }
         migration.commit()?;
         Ok(Self { database })
@@ -380,7 +397,8 @@ mod tests {
         original
             .database
             .execute_batch(
-                "DROP TABLE work_item_decisions;
+                "DROP TABLE verification_results;
+                 DROP TABLE work_item_decisions;
                  DROP TABLE assistant_activity;
                  PRAGMA user_version = 1;",
             )
@@ -418,7 +436,11 @@ mod tests {
             .unwrap();
         original
             .database
-            .execute_batch("DROP TABLE work_item_decisions; PRAGMA user_version = 2;")
+            .execute_batch(
+                "DROP TABLE verification_results;
+                 DROP TABLE work_item_decisions;
+                 PRAGMA user_version = 2;",
+            )
             .unwrap();
         drop(original);
 
