@@ -1,3 +1,4 @@
+use arc_workspace::storage::SavedVerification;
 use eframe::egui::{self, Color32, RichText};
 use std::path::PathBuf;
 
@@ -6,9 +7,11 @@ pub fn show(
     repositories: &[PathBuf],
     activity: Option<&[u32; 84]>,
     selected: &mut usize,
-) {
+    checks: Option<&Result<Vec<SavedVerification>, String>>,
+) -> Option<PathBuf> {
     ui.add_space(12.0);
     ui.heading("Home");
+    let target = show_attention(ui, checks);
     ui.add_space(12.0);
     ui.columns(2, |columns| {
         let projects = &mut columns[0];
@@ -91,4 +94,54 @@ pub fn show(
         }
         usage.label("Token usage is unavailable for terminal sessions.");
     });
+    target
+}
+
+fn show_attention(
+    ui: &mut egui::Ui,
+    checks: Option<&Result<Vec<SavedVerification>, String>>,
+) -> Option<PathBuf> {
+    ui.add_space(8.0);
+    ui.strong("Needs attention");
+    ui.separator();
+    let mut target = None;
+    match checks {
+        None => {
+            ui.label("Loading recorded checks…");
+        }
+        Some(Err(error)) => {
+            ui.label(error);
+        }
+        Some(Ok(checks)) if checks.is_empty() => {
+            ui.label("No recent failed checks.");
+        }
+        Some(Ok(checks)) => {
+            egui::ScrollArea::vertical()
+                .id_salt("failed-checks")
+                .max_height(160.0)
+                .show(ui, |ui| {
+                    for check in checks {
+                        ui.push_id(&check.repository, |ui| {
+                            let name = check
+                                .repository
+                                .file_name()
+                                .unwrap_or(check.repository.as_os_str())
+                                .to_string_lossy();
+                            ui.horizontal_wrapped(|ui| {
+                                ui.strong(name.as_ref());
+                                ui.label(&check.summary);
+                                if ui
+                                    .button("View failed check")
+                                    .on_hover_text(check.repository.display().to_string())
+                                    .clicked()
+                                {
+                                    target = Some(check.repository.clone());
+                                }
+                            });
+                        });
+                    }
+                });
+        }
+    }
+    target
 }

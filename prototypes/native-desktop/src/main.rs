@@ -15,6 +15,7 @@ mod workspace;
 
 use arc_workspace::assistant::Assistant;
 use arc_workspace::git::{ChangedFile, RepositoryStatus};
+use arc_workspace::storage::SavedVerification;
 use assistant_status::AssistantStatus;
 use decisions::Decisions;
 use document::Document;
@@ -88,6 +89,7 @@ struct ArcDesktop {
     decisions: Decisions,
     verification: VerificationView,
     activity: Option<[u32; 84]>,
+    verification_attention: Option<Result<Vec<SavedVerification>, String>>,
     calendar_selection: usize,
     message: Option<String>,
     diff: Vec<(ChangeTag, String)>,
@@ -124,6 +126,7 @@ impl ArcDesktop {
             decisions: Decisions::default(),
             verification: VerificationView::default(),
             activity: None,
+            verification_attention: None,
             calendar_selection: 83,
             message: None,
             diff: Vec::new(),
@@ -284,6 +287,9 @@ impl ArcDesktop {
                     }
                 }
                 Ok(WorkspaceEvent::Activity(counts)) => self.activity = Some(*counts),
+                Ok(WorkspaceEvent::VerificationAttention(checks)) => {
+                    self.verification_attention = Some(checks);
+                }
                 Ok(WorkspaceEvent::Decisions(items)) => self.decisions.loaded(items),
                 Ok(WorkspaceEvent::DecisionSaved(result)) => {
                     self.decisions.saved(result, &self.workspace);
@@ -646,7 +652,14 @@ impl eframe::App for ArcDesktop {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Arc").strong().size(23.0).color(theme::FOCUS));
                     ui.separator();
-                    ui.selectable_value(&mut self.view, WorkspaceView::Home, "Home");
+                    if ui
+                        .selectable_value(&mut self.view, WorkspaceView::Home, "Home")
+                        .changed()
+                    {
+                        if let Err(error) = self.workspace.load_verification_attention() {
+                            self.verification_attention = Some(Err(error));
+                        }
+                    }
                     ui.selectable_value(&mut self.view, WorkspaceView::Review, "Review");
                     if ui
                         .selectable_value(&mut self.view, WorkspaceView::Decisions, "Decisions")
@@ -810,12 +823,19 @@ impl eframe::App for ArcDesktop {
                         .then_some(self.project.as_path());
                     self.decisions.show(ui, source, &self.workspace);
                 } else if self.view == WorkspaceView::Home {
-                    home::show(
+                    let target = home::show(
                         ui,
                         &self.repositories,
                         self.activity.as_ref(),
                         &mut self.calendar_selection,
+                        self.verification_attention.as_ref(),
                     );
+                    if let Some(repository) = target {
+                        if self.select_repository(repository) {
+                            self.view = WorkspaceView::Verification;
+                            self.verification.refresh(&self.project, &self.workspace);
+                        }
+                    }
                 } else if let Some(document) = &mut self.document {
                     let mut changed = false;
                     let mut compare = false;
