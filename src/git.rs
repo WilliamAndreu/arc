@@ -15,6 +15,72 @@ pub struct RepositoryStatus {
     pub dirty: bool,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct ChangedFile {
+    pub path: PathBuf,
+    pub index_status: u8,
+    pub worktree_status: u8,
+}
+
+/// Read staged, unstaged, and untracked paths relative to a repository root.
+/// A rename is represented by its removed and added paths.
+pub fn changed_files(root: &Path) -> io::Result<Vec<ChangedFile>> {
+    let output = git_bytes(
+        root,
+        &[
+            "status",
+            "--porcelain=v1",
+            "--no-renames",
+            "--untracked-files=all",
+            "-z",
+        ],
+    )?;
+    if output.is_empty() {
+        return Ok(Vec::new());
+    }
+    let records = output.strip_suffix(&[0]).ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidData, "Unterminated Git status output")
+    })?;
+    records
+        .split(|byte| *byte == 0)
+        .map(parse_changed_file)
+        .collect()
+}
+
+fn parse_changed_file(record: &[u8]) -> io::Result<ChangedFile> {
+    let [index_status, worktree_status, b' ', path @ ..] = record else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid Git status record",
+        ));
+    };
+    #[cfg(unix)]
+    let path = {
+        use std::os::unix::ffi::OsStrExt;
+        PathBuf::from(std::ffi::OsStr::from_bytes(path))
+    };
+    #[cfg(not(unix))]
+    let path = PathBuf::from(
+        std::str::from_utf8(path)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?,
+    );
+    if path.as_os_str().is_empty()
+        || !path
+            .components()
+            .all(|component| matches!(component, std::path::Component::Normal(_)))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid Git status path",
+        ));
+    }
+    Ok(ChangedFile {
+        path,
+        index_status: *index_status,
+        worktree_status: *worktree_status,
+    })
+}
+
 /// Resolve the repository root and inspect its working tree without updating the index.
 pub fn inspect(directory: &Path) -> io::Result<RepositoryStatus> {
     let root = git(directory, &["rev-parse", "--show-toplevel"])?;
@@ -29,6 +95,11 @@ pub fn inspect(directory: &Path) -> io::Result<RepositoryStatus> {
 }
 
 fn git(directory: &Path, arguments: &[&str]) -> io::Result<String> {
+    String::from_utf8(git_bytes(directory, arguments)?)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+fn git_bytes(directory: &Path, arguments: &[&str]) -> io::Result<Vec<u8>> {
     let mut command = Command::new(crate::executable::resolve("git", directory)?);
     for key in [
         "GIT_DIR",
@@ -67,7 +138,7 @@ fn git(directory: &Path, arguments: &[&str]) -> io::Result<String> {
             arguments[0]
         )));
     }
-    String::from_utf8(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+    Ok(bytes)
 }
 
 fn parse_status(root: PathBuf, output: &str) -> RepositoryStatus {
@@ -96,6 +167,33 @@ fn parse_status(root: PathBuf, output: &str) -> RepositoryStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_staged_and_untracked_paths_from_git() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        git(root, &["init"]).unwrap();
+        assert!(changed_files(root).unwrap().is_empty());
+
+        std::fs::write(root.join("staged file.txt"), "staged").unwrap();
+        git(root, &["add", "--", "staged file.txt"]).unwrap();
+        std::fs::write(root.join("staged file.txt"), "modified").unwrap();
+        std::fs::create_dir(root.join("new")).unwrap();
+        std::fs::write(root.join("new/untracked.txt"), "new").unwrap();
+
+        let files = changed_files(root).unwrap();
+        assert_eq!(files.len(), 2);
+        assert!(files.contains(&ChangedFile {
+            path: PathBuf::from("staged file.txt"),
+            index_status: b'A',
+            worktree_status: b'M',
+        }));
+        assert!(files.contains(&ChangedFile {
+            path: PathBuf::from("new").join("untracked.txt"),
+            index_status: b'?',
+            worktree_status: b'?',
+        }));
+    }
 
     #[test]
     fn handles_detached_and_initial_heads() {
