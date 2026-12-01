@@ -1,3 +1,4 @@
+use crate::file_tree::FileTree;
 use arc_workspace::assistant::Assistant;
 use arc_workspace::git::{self, ChangedFile, RepositoryStatus};
 use arc_workspace::storage::{SavedDecision, WorkItemId, WorkItemStore};
@@ -17,6 +18,7 @@ pub enum WorkspaceEvent {
     Attached(RepositoryStatus),
     Inspected(RepositoryStatus),
     ChangedFiles(PathBuf, Result<Vec<ChangedFile>, String>),
+    FileTree(PathBuf, Result<FileTree, String>),
     Activity(Box<[u32; 84]>),
     Decisions(Result<Vec<SavedDecision>, String>),
     DecisionSaved(Result<(), String>),
@@ -33,6 +35,7 @@ enum Request {
     Attach(PathBuf),
     Inspect(PathBuf),
     Review(PathBuf),
+    Browse(PathBuf),
     ReviewBase(u64, PathBuf, PathBuf),
     CompareDisk(u64, PathBuf),
     RecordAssistant(Assistant),
@@ -70,6 +73,10 @@ impl Workspace {
 
     pub fn review(&self, root: PathBuf) -> Result<(), String> {
         self.send(Request::Review(root))
+    }
+
+    pub fn browse(&self, root: PathBuf) -> Result<(), String> {
+        self.send(Request::Browse(root))
     }
 
     pub fn review_base(&self, id: u64, root: PathBuf, path: PathBuf) -> Result<(), String> {
@@ -144,6 +151,12 @@ fn run(
                 Request::Review(root) => {
                     let result = git::changed_files(&root).map_err(|error| error.to_string());
                     return Ok(WorkspaceEvent::ChangedFiles(root, result));
+                }
+                Request::Browse(root) => {
+                    let result = git::repository_files(&root)
+                        .map_err(|error| error.to_string())
+                        .and_then(FileTree::from_paths);
+                    return Ok(WorkspaceEvent::FileTree(root, result));
                 }
                 Request::LoadDecisions => {
                     return Ok(WorkspaceEvent::Decisions(
