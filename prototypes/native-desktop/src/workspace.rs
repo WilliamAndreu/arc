@@ -21,6 +21,7 @@ pub enum WorkspaceEvent {
     Decisions(Result<Vec<SavedDecision>, String>),
     DecisionSaved(Result<(), String>),
     ReviewBase(u64, Result<ReviewBase, String>),
+    DiskVersion(u64, Result<String, String>),
 }
 
 pub struct ReviewBase {
@@ -33,6 +34,7 @@ enum Request {
     Inspect(PathBuf),
     Review(PathBuf),
     ReviewBase(u64, PathBuf, PathBuf),
+    CompareDisk(u64, PathBuf),
     RecordAssistant(Assistant),
     LoadDecisions,
     RecordDecision(PathBuf, String),
@@ -72,6 +74,10 @@ impl Workspace {
 
     pub fn review_base(&self, id: u64, root: PathBuf, path: PathBuf) -> Result<(), String> {
         self.send(Request::ReviewBase(id, root, path))
+    }
+
+    pub fn compare_disk(&self, id: u64, path: PathBuf) -> Result<(), String> {
+        self.send(Request::CompareDisk(id, path))
     }
 
     pub fn record_assistant(&self, assistant: Assistant) -> Result<(), String> {
@@ -156,6 +162,11 @@ fn run(
                 Request::ReviewBase(id, root, path) => {
                     let result = read_review_base(&root, &path).map_err(|error| error.to_string());
                     return Ok(WorkspaceEvent::ReviewBase(id, result));
+                }
+                Request::CompareDisk(id, path) => {
+                    let result =
+                        crate::document::compare_disk(&path).map_err(|error| error.to_string());
+                    return Ok(WorkspaceEvent::DiskVersion(id, result));
                 }
                 Request::RecordAssistant(provider) => {
                     store
