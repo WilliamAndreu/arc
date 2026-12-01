@@ -1,3 +1,4 @@
+use arc_workspace::assistant::Assistant;
 use arc_workspace::git::{self, RepositoryStatus};
 use arc_workspace::storage::{WorkItemId, WorkItemStore};
 use arc_workspace::WorkItem;
@@ -15,11 +16,13 @@ pub enum WorkspaceEvent {
     Loaded(Vec<PathBuf>),
     Attached(RepositoryStatus),
     Inspected(RepositoryStatus),
+    Activity(Box<[u32; 84]>),
 }
 
 enum Request {
     Attach(PathBuf),
     Inspect(PathBuf),
+    RecordAssistant(Assistant),
 }
 
 impl Workspace {
@@ -48,6 +51,10 @@ impl Workspace {
 
     pub fn inspect(&self, path: PathBuf) -> Result<(), String> {
         self.send(Request::Inspect(path))
+    }
+
+    pub fn record_assistant(&self, assistant: Assistant) -> Result<(), String> {
+        self.send(Request::RecordAssistant(assistant))
     }
 
     fn send(&self, request: Request) -> Result<(), String> {
@@ -86,11 +93,28 @@ fn run(
     if !notify(Ok(WorkspaceEvent::Loaded(item.repositories().to_vec()))) {
         return Ok(());
     }
+    if !notify(
+        store
+            .recent_assistant_starts(today())
+            .map(|counts| WorkspaceEvent::Activity(Box::new(counts)))
+            .map_err(|error| error.to_string()),
+    ) {
+        return Ok(());
+    }
     for request in requests {
         let result = (|| {
             let (path, attach) = match request {
                 Request::Attach(path) => (path, true),
                 Request::Inspect(path) => (path, false),
+                Request::RecordAssistant(provider) => {
+                    store
+                        .record_assistant_start(today(), provider)
+                        .map_err(|error| error.to_string())?;
+                    return store
+                        .recent_assistant_starts(today())
+                        .map(|counts| WorkspaceEvent::Activity(Box::new(counts)))
+                        .map_err(|error| error.to_string());
+                }
             };
             let status = git::inspect(&path).map_err(|error| error.to_string())?;
             if attach {
@@ -107,4 +131,11 @@ fn run(
         }
     }
     Ok(())
+}
+
+fn today() -> i32 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    i32::try_from(now.as_secs() / 86_400).unwrap_or(i32::MAX)
 }
