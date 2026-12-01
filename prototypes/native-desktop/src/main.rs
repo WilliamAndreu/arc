@@ -382,8 +382,22 @@ impl ArcDesktop {
             ui.strong("Terminal");
             if let Some(terminal) = self.terminals.get_mut(&self.project) {
                 ui.label(&terminal.label);
-                ui.label("F6 to leave terminal focus");
-                if ui.button("Stop session").clicked() {
+                let exited = if let Some(status) = terminal.exit_status() {
+                    ui.label(status.to_string());
+                    true
+                } else {
+                    if let Some(pid) = terminal.process_id() {
+                        ui.label(format!("PID {pid}"));
+                    }
+                    ui.label("F6 to leave terminal focus");
+                    false
+                };
+                let action = if exited {
+                    "Close session"
+                } else {
+                    "Stop session"
+                };
+                if ui.button(action).clicked() {
                     self.terminals.remove(&self.project);
                 } else if let Some(rules) = &mut terminal.rules {
                     rules.show(ui);
@@ -467,10 +481,14 @@ impl ArcDesktop {
                         egui::TextStyle::Monospace.resolve(ui.style()),
                         ui.visuals().text_color(),
                     );
-                    if response.clicked() {
+                    if response.clicked() && terminal.exit_status().is_none() {
                         response.request_focus();
                     }
-                    self.terminal_focused = response.has_focus();
+                    if terminal.exit_status().is_some() {
+                        response.surrender_focus();
+                    }
+                    self.terminal_focused =
+                        response.has_focus() && terminal.exit_status().is_none();
                     if self.terminal_focused {
                         ui.memory_mut(|memory| {
                             memory.set_focus_lock_filter(
@@ -508,6 +526,11 @@ impl eframe::App for ArcDesktop {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.update_workspace();
         let context = ui.ctx().clone();
+        for terminal in self.terminals.values_mut() {
+            if let Err(error) = terminal.update_process_status(&context) {
+                self.message = Some(format!("Could not read the session status. {error}"));
+            }
+        }
         self.handle_window_close(&context);
         let find_requested = self.view == WorkspaceView::Review
             && self.document.is_some()
