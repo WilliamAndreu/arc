@@ -10,7 +10,17 @@ const BASELINE: &str = "packaged workspace baseline";
 const WORKING_COPY: &str = "packaged workspace working copy";
 const UPDATED: &str = "packaged workspace saved\n";
 
-pub fn launch(options: NativeOptions, marker: &Path) -> Result<(), Box<dyn std::error::Error>> {
+#[derive(Clone, Copy)]
+pub enum Mode {
+    Launch,
+    Recover,
+}
+
+pub fn launch(
+    options: NativeOptions,
+    marker: &Path,
+    mode: Mode,
+) -> Result<(), Box<dyn std::error::Error>> {
     let repository = marker
         .parent()
         .ok_or("The smoke marker needs a directory")?
@@ -28,7 +38,10 @@ pub fn launch(options: NativeOptions, marker: &Path) -> Result<(), Box<dyn std::
             Ok(Box::new(LaunchCheck {
                 app: ArcDesktop::new(&creation.egui_ctx, Some(data_directory)),
                 repository,
-                stage: Stage::Home,
+                stage: match mode {
+                    Mode::Launch => Stage::Home,
+                    Mode::Recover => Stage::Recover,
+                },
                 result: app_result,
             }))
         }),
@@ -37,7 +50,11 @@ pub fn launch(options: NativeOptions, marker: &Path) -> Result<(), Box<dyn std::
         .borrow_mut()
         .take()
         .ok_or("Arc closed before the packaged workspace check completed")??;
-    std::fs::write(marker, "Arc workspace verified\n")?;
+    let marker_text = match mode {
+        Mode::Launch => "Arc workspace verified\n",
+        Mode::Recover => "Arc workspace recovered\n",
+    };
+    std::fs::write(marker, marker_text)?;
     Ok(())
 }
 
@@ -47,6 +64,7 @@ enum Stage {
     Attach,
     Review,
     Verify,
+    Recover,
     Finished,
 }
 
@@ -100,15 +118,39 @@ impl LaunchCheck {
                     ));
                 }
             }
-            Stage::Verify => {
-                let text = std::fs::read_to_string(self.app.project.join(FIXTURE))
-                    .map_err(|error| error.to_string())?;
-                if text != UPDATED {
-                    return Err("The fixture edit was not saved to disk".to_owned());
+            Stage::Recover if self.app.activity.is_some() => {
+                let [restored] = self.app.repositories.as_slice() else {
+                    return Err("The previously attached repository was not restored".to_owned());
+                };
+                if let Some(status) = &self.app.repository_status {
+                    let actual = restored.canonicalize().map_err(|error| error.to_string())?;
+                    let expected = self
+                        .repository
+                        .canonicalize()
+                        .map_err(|error| error.to_string())?;
+                    if actual != expected || &status.root != restored || !status.dirty {
+                        return Err(
+                            "The restored Git status does not show the fixture edit".to_owned()
+                        );
+                    }
+                    self.verify_saved_edit()?;
+                    self.finish(context, Ok(()));
                 }
+            }
+            Stage::Verify => {
+                self.verify_saved_edit()?;
                 self.finish(context, Ok(()));
             }
             _ => {}
+        }
+        Ok(())
+    }
+
+    fn verify_saved_edit(&self) -> Result<(), String> {
+        let text = std::fs::read_to_string(self.repository.join(FIXTURE))
+            .map_err(|error| error.to_string())?;
+        if text != UPDATED {
+            return Err("The fixture edit was not saved to disk".to_owned());
         }
         Ok(())
     }

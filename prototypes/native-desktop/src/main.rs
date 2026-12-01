@@ -1096,27 +1096,24 @@ impl eframe::App for ArcDesktop {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
-    let smoke_marker = if args
-        .next()
-        .is_some_and(|argument| argument == "--smoke-launch")
-    {
-        let marker = args
-            .next()
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .ok_or("--smoke-launch requires an absolute marker path")?;
-        Some(marker)
-    } else {
-        None
-    };
+    let smoke_mode = args.next().and_then(|argument| match argument.to_str()? {
+        "--smoke-launch" => Some(smoke::Mode::Launch),
+        "--smoke-recover" => Some(smoke::Mode::Recover),
+        _ => None,
+    });
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1080.0, 700.0])
             .with_min_inner_size([670.0, 480.0]),
         ..Default::default()
     };
-    if let Some(marker) = smoke_marker {
-        return smoke::launch(options, &marker);
+    if let Some(mode) = smoke_mode {
+        let marker = args
+            .next()
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .ok_or("The smoke check requires an absolute marker path")?;
+        return smoke::launch(options, &marker, mode);
     }
     eframe::run_native(
         "Arc",
