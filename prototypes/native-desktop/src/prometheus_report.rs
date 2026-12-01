@@ -1,4 +1,4 @@
-use arc_workspace::prometheus::{read_summary, RunStatus, RunSummary, TaskStatus};
+use arc_workspace::prometheus::{read_summary, RunStatus, RunSummary, TaskStatus, Verification};
 use eframe::egui;
 use std::fs::File;
 use std::path::Path;
@@ -65,11 +65,7 @@ impl PrometheusReport {
                         ui.label("Base commit");
                         ui.monospace(&report.base_commit);
                     });
-                    ui.label(match &report.verification {
-                        Some(verification) if verification.passed => "Verification passed",
-                        Some(_) => "Verification failed",
-                        None => "Verification pending",
-                    });
+                    show_verification(ui, report.verification.as_ref());
                     ui.add_space(8.0);
                     ui.separator();
                     if report.tasks.is_empty() {
@@ -127,6 +123,37 @@ impl PrometheusReport {
             ));
         }
     }
+}
+
+fn show_verification(ui: &mut egui::Ui, verification: Option<&Verification>) {
+    let Some(verification) = verification else {
+        ui.label("Verification pending");
+        return;
+    };
+    let verdict = if verification.passed {
+        "Verification passed"
+    } else {
+        "Verification failed"
+    };
+    let Some(cases) = &verification.cases else {
+        ui.label(verdict);
+        return;
+    };
+    let passed = cases.iter().filter(|case| case.passed).count();
+    egui::CollapsingHeader::new(format!("{verdict} · {passed}/{} cases passed", cases.len())).show(
+        ui,
+        |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("prometheus-verification-cases")
+                .max_height(90.0)
+                .show(ui, |ui| {
+                    for case in cases {
+                        let outcome = if case.passed { "Passed" } else { "Failed" };
+                        ui.label(format!("Case {} · {outcome}", case.case));
+                    }
+                });
+        },
+    );
 }
 
 fn read_report(path: &Path) -> ReportResult {
