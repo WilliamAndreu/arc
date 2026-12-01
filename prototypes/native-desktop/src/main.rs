@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod decisions;
 mod document;
 mod home;
 mod terminal;
@@ -7,6 +8,7 @@ mod workspace;
 
 use arc_workspace::assistant::Assistant;
 use arc_workspace::git::ChangedFile;
+use decisions::Decisions;
 use document::Document;
 use eframe::egui::{self, Color32, RichText, TextEdit};
 use similar::{ChangeTag, TextDiff};
@@ -17,6 +19,13 @@ use terminal::Terminal;
 use workspace::{Workspace, WorkspaceEvent};
 
 const MAX_OPEN_TERMINALS: usize = 4;
+
+#[derive(PartialEq)]
+enum WorkspaceView {
+    Home,
+    Review,
+    Decisions,
+}
 
 enum DiffBase {
     Opening,
@@ -41,7 +50,8 @@ struct ArcDesktop {
     terminal_focused: bool,
     launch_assistant: Option<Assistant>,
     model: String,
-    show_home: bool,
+    view: WorkspaceView,
+    decisions: Decisions,
     activity: Option<[u32; 84]>,
     calendar_selection: usize,
     message: Option<String>,
@@ -73,7 +83,8 @@ impl ArcDesktop {
             terminal_focused: false,
             launch_assistant: None,
             model: String::new(),
-            show_home: true,
+            view: WorkspaceView::Home,
+            decisions: Decisions::default(),
             activity: None,
             calendar_selection: 83,
             message: None,
@@ -117,7 +128,7 @@ impl ArcDesktop {
             Ok(document) => {
                 self.document = Some(document);
                 self.message = None;
-                self.show_home = false;
+                self.view = WorkspaceView::Review;
                 self.diff_base = DiffBase::Opening;
                 if from_review {
                     self.review_request_id += 1;
@@ -211,6 +222,10 @@ impl ArcDesktop {
                     }
                 }
                 Ok(WorkspaceEvent::Activity(counts)) => self.activity = Some(*counts),
+                Ok(WorkspaceEvent::Decisions(items)) => self.decisions.loaded(items),
+                Ok(WorkspaceEvent::DecisionSaved(result)) => {
+                    self.decisions.saved(result, &self.workspace);
+                }
                 Ok(WorkspaceEvent::ChangedFiles(root, result)) => {
                     if root == self.project {
                         self.changed_files = Some(result);
@@ -463,8 +478,14 @@ impl eframe::App for ArcDesktop {
             ui.horizontal(|ui| {
                 ui.heading("Arc");
                 ui.separator();
-                ui.selectable_value(&mut self.show_home, true, "Home");
-                ui.selectable_value(&mut self.show_home, false, "Review");
+                ui.selectable_value(&mut self.view, WorkspaceView::Home, "Home");
+                ui.selectable_value(&mut self.view, WorkspaceView::Review, "Review");
+                if ui
+                    .selectable_value(&mut self.view, WorkspaceView::Decisions, "Decisions")
+                    .changed()
+                {
+                    self.decisions.refresh(&self.workspace);
+                }
                 ui.separator();
                 let mut selected = None;
                 egui::ComboBox::from_id_salt("repositories")
@@ -555,7 +576,13 @@ impl eframe::App for ArcDesktop {
                 .show_inside(ui, |ui| self.show_changed_files(ui));
         }
         egui::CentralPanel::default().show_inside(ui, |ui| {
-            if self.show_home {
+            if self.view == WorkspaceView::Decisions {
+                let source = self
+                    .repositories
+                    .contains(&self.project)
+                    .then_some(self.project.as_path());
+                self.decisions.show(ui, source, &self.workspace);
+            } else if self.view == WorkspaceView::Home {
                 home::show(
                     ui,
                     &self.repositories,
