@@ -3,6 +3,7 @@
 mod decisions;
 mod document;
 mod home;
+mod project_rules;
 mod terminal;
 mod workspace;
 
@@ -335,11 +336,13 @@ impl ArcDesktop {
     fn show_terminal(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.strong("Terminal");
-            if let Some(terminal) = self.terminals.get(&self.project) {
+            if let Some(terminal) = self.terminals.get_mut(&self.project) {
                 ui.label(&terminal.label);
                 ui.label("F6 to leave terminal focus");
                 if ui.button("Stop session").clicked() {
                     self.terminals.remove(&self.project);
+                } else if let Some(rules) = &mut terminal.rules {
+                    rules.show(ui);
                 }
                 return;
             }

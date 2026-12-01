@@ -1,3 +1,4 @@
+use crate::project_rules::SessionRules;
 use eframe::egui;
 use portable_pty::{native_pty_system, Child, CommandBuilder, PtySize};
 use std::io::{Read, Write};
@@ -14,6 +15,7 @@ pub struct Terminal {
     screen: Arc<Mutex<vt100::Parser<CursorReports>>>,
     _master: Box<dyn portable_pty::MasterPty + Send>,
     pub label: String,
+    pub rules: Option<SessionRules>,
 }
 
 impl Terminal {
@@ -37,7 +39,10 @@ impl Terminal {
             .map_err(|error| error.to_string())?;
         let mut command = CommandBuilder::new(launch.get_program());
         command.args(launch.get_args());
-        Self::spawn(directory, context, command, assistant.executable())
+        let mut terminal =
+            Self::spawn(directory, context.clone(), command, assistant.executable())?;
+        terminal.rules = Some(SessionRules::start(directory, &context));
+        Ok(terminal)
     }
 
     fn spawn(
@@ -83,6 +88,7 @@ impl Terminal {
             screen,
             _master: pair.master,
             label: label.to_owned(),
+            rules: None,
         };
         thread::Builder::new()
             .name("terminal-writer".to_owned())
