@@ -142,9 +142,16 @@ def main():
         package, executable = packager(binary, version, output, temporary)
         if options.launch_check:
             marker = temporary / "launch-ready.txt"
-            subprocess.run(
-                [executable, "--smoke-launch", marker], cwd=temporary, check=True, timeout=30
+            result = subprocess.run(
+                [executable, "--smoke-launch", marker], cwd=temporary,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, errors="replace", timeout=30,
             )
+            if result.returncode:
+                details = result.stdout.strip()
+                raise RuntimeError(
+                    f"Arc launch exited {result.returncode}. {details or 'No diagnostics were emitted.'}"
+                )
             if not marker.is_file() or marker.read_text(encoding="utf-8").strip() != "Arc workspace started":
                 raise RuntimeError("The packaged desktop app did not finish loading Home")
             print(f"Verified the packaged workspace launch in {package}")
@@ -152,4 +159,10 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            message = str(error)[:1500].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+            print(f"::error title=Preview packaging and launch::{message}", flush=True)
+        raise
