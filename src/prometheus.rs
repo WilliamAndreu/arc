@@ -3,9 +3,11 @@
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::io::Read;
+mod preparation;
 mod runtime;
 mod snapshot;
 mod specification;
+pub use preparation::PreparedRun;
 pub use runtime::PinnedRuntime;
 pub use snapshot::ProjectSnapshot;
 pub use specification::{validate_specification, ValidatedSpecification, ENGINE_COMMIT};
