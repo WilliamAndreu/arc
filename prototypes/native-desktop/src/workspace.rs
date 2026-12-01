@@ -1,6 +1,6 @@
 use arc_workspace::assistant::Assistant;
 use arc_workspace::git::{self, ChangedFile, RepositoryStatus};
-use arc_workspace::storage::{WorkItemId, WorkItemStore};
+use arc_workspace::storage::{SavedDecision, WorkItemId, WorkItemStore};
 use arc_workspace::WorkItem;
 use eframe::egui;
 use std::path::PathBuf;
@@ -18,6 +18,8 @@ pub enum WorkspaceEvent {
     Inspected(RepositoryStatus),
     ChangedFiles(PathBuf, Result<Vec<ChangedFile>, String>),
     Activity(Box<[u32; 84]>),
+    Decisions(Result<Vec<SavedDecision>, String>),
+    DecisionSaved(Result<(), String>),
 }
 
 enum Request {
@@ -25,6 +27,8 @@ enum Request {
     Inspect(PathBuf),
     Review(PathBuf),
     RecordAssistant(Assistant),
+    LoadDecisions,
+    RecordDecision(PathBuf, String),
 }
 
 impl Workspace {
@@ -61,6 +65,14 @@ impl Workspace {
 
     pub fn record_assistant(&self, assistant: Assistant) -> Result<(), String> {
         self.send(Request::RecordAssistant(assistant))
+    }
+
+    pub fn load_decisions(&self) -> Result<(), String> {
+        self.send(Request::LoadDecisions)
+    }
+
+    pub fn record_decision(&self, source: PathBuf, text: String) -> Result<(), String> {
+        self.send(Request::RecordDecision(source, text))
     }
 
     fn send(&self, request: Request) -> Result<(), String> {
@@ -115,6 +127,20 @@ fn run(
                 Request::Review(root) => {
                     let result = git::changed_files(&root).map_err(|error| error.to_string());
                     return Ok(WorkspaceEvent::ChangedFiles(root, result));
+                }
+                Request::LoadDecisions => {
+                    return Ok(WorkspaceEvent::Decisions(
+                        store
+                            .recent_decisions(id)
+                            .map_err(|error| error.to_string()),
+                    ));
+                }
+                Request::RecordDecision(source, text) => {
+                    return Ok(WorkspaceEvent::DecisionSaved(
+                        store
+                            .record_decision(id, &source, &text)
+                            .map_err(|error| error.to_string()),
+                    ));
                 }
                 Request::RecordAssistant(provider) => {
                     store
