@@ -1,3 +1,4 @@
+use crate::workspace::Workspace;
 use arc_workspace::integrations::{
     jira::{IssueSnapshot, IssueTarget},
     jira_issue_key,
@@ -15,10 +16,34 @@ pub struct JiraIssue {
     pending: Option<Receiver<FetchResult>>,
     result: Option<(IssueTarget, IssueSnapshot)>,
     error: Option<String>,
+    linked: Option<IssueTarget>,
+    saving_link: bool,
+    link_error: Option<String>,
 }
 
 impl JiraIssue {
-    pub fn show(&mut self, ui: &mut egui::Ui, branch: Option<&str>) {
+    pub fn linked_key(&self) -> Option<&str> {
+        self.linked.as_ref().map(IssueTarget::key)
+    }
+
+    pub fn link_updated(&mut self, result: Result<Option<IssueTarget>, String>) {
+        self.saving_link = false;
+        match result {
+            Ok(target) => {
+                if self.site.is_empty() && self.key.is_empty() {
+                    if let Some(target) = &target {
+                        self.site = target.site().to_owned();
+                        self.key = target.key().to_owned();
+                    }
+                }
+                self.linked = target;
+                self.link_error = None;
+            }
+            Err(error) => self.link_error = Some(error),
+        }
+    }
+
+    pub fn show(&mut self, ui: &mut egui::Ui, branch: Option<&str>, workspace: &Workspace) {
         if let Some(result) = self.pending.as_ref().map(Receiver::try_recv) {
             match result {
                 Ok((target, fetched)) => {
@@ -93,6 +118,28 @@ impl JiraIssue {
         if let Some(error) = &self.error {
             ui.label(error);
         }
+        ui.horizontal_wrapped(|ui| {
+            let target = IssueTarget::new(&self.site, &self.key).ok();
+            let can_link = target.is_some() && self.linked != target && !self.saving_link;
+            if ui
+                .add_enabled(can_link, egui::Button::new("Link to work item"))
+                .clicked()
+            {
+                self.set_link(workspace, target);
+            }
+            if let Some(linked) = &self.linked {
+                ui.label(format!("Linked issue · {}", linked.key()));
+                if ui
+                    .add_enabled(!self.saving_link, egui::Button::new("Unlink"))
+                    .clicked()
+                {
+                    self.set_link(workspace, None);
+                }
+            }
+        });
+        if let Some(error) = &self.link_error {
+            ui.label(error);
+        }
         if let Some((target, issue)) = &self.result {
             if IssueTarget::new(&self.site, &self.key)
                 .as_ref()
@@ -124,6 +171,11 @@ impl JiraIssue {
                 ui.label(format!("{state} {} seconds ago", age));
             }
         }
+    }
+
+    fn set_link(&mut self, workspace: &Workspace, target: Option<IssueTarget>) {
+        self.link_error = workspace.set_jira_link(target).err();
+        self.saving_link = self.link_error.is_none();
     }
 
     fn refresh(&mut self, context: &egui::Context, target: IssueTarget) {

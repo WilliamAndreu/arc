@@ -24,6 +24,14 @@ pub struct IssueSnapshot {
 }
 
 impl IssueTarget {
+    pub fn site(&self) -> &str {
+        self.site.as_str()
+    }
+
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
     pub fn new(site: &str, key: &str) -> io::Result<Self> {
         let invalid_site = || io::Error::other("Enter the HTTPS address of a Jira Cloud site");
         let site = Url::parse(site.trim()).map_err(|_| invalid_site())?;

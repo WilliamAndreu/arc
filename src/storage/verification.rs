@@ -195,7 +195,7 @@ mod tests {
         let mut old = WorkItemStore::open(&database).unwrap();
         let id = old.create(&item).unwrap();
         old.database
-            .execute_batch("DROP TABLE verification_results; PRAGMA user_version = 3;")
+            .execute_batch("DROP TABLE work_item_jira; DROP TABLE verification_results; PRAGMA user_version = 3;")
             .unwrap();
         drop(old);
 
