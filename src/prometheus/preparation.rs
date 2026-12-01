@@ -9,6 +9,10 @@ pub struct PreparedRun {
     snapshot: ProjectSnapshot,
     specification_path: PathBuf,
     specification: ValidatedSpecification,
+    #[cfg(target_os = "linux")]
+    pub(super) source_project: PathBuf,
+    #[cfg(target_os = "linux")]
+    pub(super) source_engine: PathBuf,
 }
 
 impl PreparedRun {
@@ -36,6 +40,10 @@ impl PreparedRun {
             snapshot,
             specification_path,
             specification,
+            #[cfg(target_os = "linux")]
+            source_project: project.canonicalize()?,
+            #[cfg(target_os = "linux")]
+            source_engine: engine.canonicalize()?,
         })
     }
 
