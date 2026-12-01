@@ -135,6 +135,21 @@ def create_workspace_fixture(temporary):
     return repository
 
 
+def run_workspace_check(executable, repository, marker, mode, expected):
+    result = subprocess.run(
+        [executable, mode, marker], cwd=repository,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, errors="replace", timeout=30,
+    )
+    if result.returncode:
+        details = result.stdout.strip()
+        raise RuntimeError(
+            f"Arc {mode} exited {result.returncode}. {details or 'No diagnostics were emitted.'}"
+        )
+    if not marker.is_file() or marker.read_text(encoding="utf-8").strip() != expected:
+        raise RuntimeError(f"The packaged desktop app did not complete {mode}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary-dir", type=Path, required=True)
@@ -160,19 +175,9 @@ def main():
         if options.launch_check:
             marker = temporary / "launch-ready.txt"
             repository = create_workspace_fixture(temporary)
-            result = subprocess.run(
-                [executable, "--smoke-launch", marker], cwd=repository,
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                text=True, errors="replace", timeout=30,
-            )
-            if result.returncode:
-                details = result.stdout.strip()
-                raise RuntimeError(
-                    f"Arc launch exited {result.returncode}. {details or 'No diagnostics were emitted.'}"
-                )
-            if not marker.is_file() or marker.read_text(encoding="utf-8").strip() != "Arc workspace verified":
-                raise RuntimeError("The packaged desktop app did not finish the workspace check")
-            print(f"Verified the packaged workspace launch, Git review, and saved edit in {package}")
+            run_workspace_check(executable, repository, marker, "--smoke-launch", "Arc workspace verified")
+            run_workspace_check(executable, repository, marker, "--smoke-recover", "Arc workspace recovered")
+            print(f"Verified the packaged workspace launch, Git review, saved edit, and restart in {package}")
     print(f"Verified package payload in {package}")
 
 
