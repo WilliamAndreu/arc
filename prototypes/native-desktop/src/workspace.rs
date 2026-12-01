@@ -56,7 +56,7 @@ enum Request {
 }
 
 impl Workspace {
-    pub fn start(context: egui::Context) -> Self {
+    pub fn start(context: egui::Context, data_directory: Option<PathBuf>) -> Self {
         let (commands, requests) = mpsc::sync_channel::<Request>(2);
         let (events, updates) = mpsc::channel();
         thread::spawn(move || {
@@ -65,7 +65,7 @@ impl Workspace {
                 context.request_repaint();
                 result.is_ok()
             };
-            if let Err(message) = run(requests, &mut notify) {
+            if let Err(message) = run(requests, &mut notify, data_directory) {
                 notify(Err(message));
             }
         });
@@ -151,11 +151,16 @@ impl Workspace {
 fn run(
     requests: Receiver<Request>,
     notify: &mut impl FnMut(Result<WorkspaceEvent, String>) -> bool,
+    data_directory: Option<PathBuf>,
 ) -> Result<(), String> {
-    let folders = directories::ProjectDirs::from("dev", "Arc", "Arc")
-        .ok_or_else(|| "Could not find the system application-data folder.".to_owned())?;
-    let folder = folders.data_local_dir();
-    std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+    let folder = match data_directory {
+        Some(folder) => folder,
+        None => directories::ProjectDirs::from("dev", "Arc", "Arc")
+            .ok_or_else(|| "Could not find the system application-data folder.".to_owned())?
+            .data_local_dir()
+            .to_path_buf(),
+    };
+    std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
     let mut store =
         WorkItemStore::open(&folder.join("workspace.db")).map_err(|error| error.to_string())?;
     let id = WorkItemId::new(1).expect("one is a valid ID");
