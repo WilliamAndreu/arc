@@ -18,6 +18,7 @@ pub enum RunStatus {
 pub struct RunSummary {
     pub base_commit: String,
     pub status: RunStatus,
+    pub design: Option<ReviewSummary>,
     pub tasks: BTreeMap<String, TaskSummary>,
     pub verification: Option<Verification>,
 }
@@ -25,6 +26,50 @@ pub struct RunSummary {
 #[derive(Debug, PartialEq, Eq, Deserialize)]
 pub struct TaskSummary {
     pub status: TaskStatus,
+    #[serde(default)]
+    pub attempts: Vec<AttemptSummary>,
+}
+
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+pub struct AttemptSummary {
+    pub implementation_skill_sha256: Option<SkillHash>,
+    pub review: Option<ReviewSummary>,
+    pub security_review: Option<ReviewSummary>,
+}
+
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+pub struct ReviewSummary {
+    pub verdict: Verdict,
+    pub skill_sha256: SkillHash,
+}
+
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    Approved,
+    ChangesRequested,
+}
+
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct SkillHash(String);
+
+impl SkillHash {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for SkillHash {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            Ok(Self(value))
+        } else {
+            Err("invalid Prometheus skill SHA-256")
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, Deserialize)]
@@ -94,6 +139,33 @@ mod tests {
         assert_eq!(summary.status, RunStatus::Verified);
         assert_eq!(summary.tasks["one"].status, TaskStatus::Reviewed);
         assert_eq!(summary.verification, Some(Verification { passed: true }));
+    }
+
+    #[test]
+    fn reads_reported_skill_hashes_for_each_attempt() {
+        let hash = "a".repeat(64);
+        let payload = serde_json::json!({
+            "base_commit": "0".repeat(40),
+            "status": "blocked",
+            "design": {"verdict": "approved", "skill_sha256": hash},
+            "tasks": {"task": {"status": "blocked", "attempts": [
+                {"error": "engine timeout"},
+                {"implementation_skill_sha256": hash, "review": {
+                    "verdict": "changes_requested", "skill_sha256": hash
+                }}
+            ]}}
+        });
+        let report = read_summary(payload.to_string().as_bytes()).unwrap();
+        let attempts = &report.tasks["task"].attempts;
+        assert_eq!(attempts.len(), 2);
+        assert!(attempts[0].implementation_skill_sha256.is_none());
+        let review = attempts[1].review.as_ref().unwrap();
+        assert_eq!(review.verdict, Verdict::ChangesRequested);
+        assert_eq!(review.skill_sha256.as_str(), hash);
+
+        let mut malformed = payload;
+        malformed["design"]["skill_sha256"] = serde_json::json!("short");
+        assert!(read_summary(malformed.to_string().as_bytes()).is_err());
     }
 
     #[test]
