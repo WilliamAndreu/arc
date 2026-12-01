@@ -41,6 +41,7 @@ pub struct ReviewSummary {
     pub url: Url,
     pub state: Option<ReviewState>,
     pub checks: ChecksState,
+    pub head_revision: Option<String>,
 }
 
 #[derive(Debug)]
@@ -157,8 +158,9 @@ impl ReviewTarget {
                 .filter(|(_, partial)| !partial)
                 .map(|(reviews, _)| review_state(reviews))
         };
-        let checks = if git::is_object_id(pull.head.sha.as_bytes()) {
-            let mut url = self.api_url(&["commits", &pull.head.sha, "check-runs"]);
+        let head_revision = git::is_object_id(pull.head.sha.as_bytes()).then_some(pull.head.sha);
+        let checks = if let Some(revision) = &head_revision {
+            let mut url = self.api_url(&["commits", revision, "check-runs"]);
             url.query_pairs_mut().append_pair("per_page", "100");
             get_page::<CheckRuns>(agent, &url)
                 .ok()
@@ -178,6 +180,7 @@ impl ReviewTarget {
             url,
             state,
             checks,
+            head_revision,
         }
     }
 }

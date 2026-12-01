@@ -127,6 +127,12 @@ impl GitHubReview {
                 ChecksState::Failed => "Check runs need attention",
                 ChecksState::Unavailable => "Check run status unavailable",
             });
+            if let Some(revision) = &review.head_revision {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Pull request head");
+                    ui.monospace(&revision[..12]).on_hover_text(revision);
+                });
+            }
         } else {
             ui.label("No open pull request found for this branch.");
         }
