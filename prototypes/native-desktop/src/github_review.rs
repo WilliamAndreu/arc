@@ -70,7 +70,9 @@ impl RemoteReview {
             ui.label("Attach a local Git repository to look up its review.");
             return;
         };
-        ui.label("Look up the selected branch in its public GitHub or GitLab repository.");
+        ui.label(
+            "Look up the selected branch in its public GitHub, GitLab, or Bitbucket repository.",
+        );
         if ui
             .add_enabled(
                 self.pending.is_none(),

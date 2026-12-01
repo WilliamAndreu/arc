@@ -76,14 +76,15 @@ impl ReviewTarget {
         let address = git::git(&status.root, &["remote", "get-url", "--", remote])
             .map_err(|_| io::Error::other("Could not read the branch's Git remote"))?;
         Self::from_remote(address.trim_end_matches(['\r', '\n']), branch).ok_or_else(|| {
-            io::Error::other("Choose a branch linked to a public GitHub or GitLab repository")
+            io::Error::other(
+                "Choose a branch linked to a public GitHub, GitLab, or Bitbucket repository",
+            )
         })
     }
 
     pub(crate) fn from_remote(remote: &str, branch: String) -> Option<Self> {
         let link = repository_link(remote, &[])?;
-        if !matches!(link.provider, GitHost::GitHub | GitHost::GitLab)
-            || link.port.is_some()
+        if link.port.is_some()
             || !link.path.split('/').all(|segment| {
                 !matches!(segment, "" | "." | "..")
                     && segment
@@ -108,7 +109,7 @@ impl ReviewTarget {
         match self.provider {
             GitHost::GitHub => super::github::fetch(self),
             GitHost::GitLab => super::gitlab::fetch(self),
-            GitHost::Bitbucket => Err(io::Error::other("Bitbucket reviews are unavailable")),
+            GitHost::Bitbucket => super::bitbucket::fetch(self),
         }
     }
 }
