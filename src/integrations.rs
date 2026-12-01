@@ -1,6 +1,7 @@
 //! Local inference of repository and work-item links.
 
 pub mod github;
+pub mod jira;
 
 use url::Url;
 
