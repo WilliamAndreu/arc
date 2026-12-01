@@ -867,7 +867,15 @@ impl eframe::App for ArcDesktop {
             .frame(theme::content())
             .show_inside(ui, |ui| {
                 if self.view == WorkspaceView::Prometheus {
-                    self.prometheus_report.show(ui);
+                    let status = self.repository_status.as_ref().filter(|status| {
+                        status.root == self.project && self.repositories.contains(&self.project)
+                    });
+                    if self.prometheus_report.show(ui, status) {
+                        self.view = WorkspaceView::Review;
+                        self.file_panel = Some(FilePanel::Changes);
+                        self.refresh_file_panel(FilePanel::Changes);
+                        ui.ctx().request_repaint();
+                    }
                 } else if self.view == WorkspaceView::Jira {
                     let branch = self
                         .repository_status
