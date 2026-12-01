@@ -1,16 +1,20 @@
 use crate::project_rules::SessionRules;
 use eframe::egui;
-use portable_pty::{native_pty_system, Child, CommandBuilder, PtySize};
+use portable_pty::{native_pty_system, Child, CommandBuilder, ExitStatus, PtySize};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
 const ROWS: u16 = 16;
 const COLUMNS: u16 = 100;
 
 pub struct Terminal {
     child: Option<Box<dyn Child + Send + Sync>>,
+    process_id: Option<u32>,
+    exit_status: Option<ExitStatus>,
+    next_status_check: Instant,
     input: mpsc::SyncSender<Vec<u8>>,
     screen: Arc<Mutex<vt100::Parser<CursorReports>>>,
     _master: Box<dyn portable_pty::MasterPty + Send>,
@@ -82,8 +86,12 @@ impl Terminal {
             CursorReports::default(),
         )));
         let (input, commands) = mpsc::sync_channel::<Vec<u8>>(8);
+        let process_id = child.process_id();
         let terminal = Self {
             child: Some(child),
+            process_id,
+            exit_status: None,
+            next_status_check: Instant::now(),
             input,
             screen,
             _master: pair.master,
@@ -138,6 +146,33 @@ impl Terminal {
                 "The shell is no longer accepting input.".to_owned()
             }
         })
+    }
+
+    pub fn update_process_status(&mut self, context: &egui::Context) -> std::io::Result<()> {
+        let Some(child) = &mut self.child else {
+            return Ok(());
+        };
+        let now = Instant::now();
+        if now >= self.next_status_check {
+            let interval = Duration::from_millis(500);
+            self.next_status_check = now + interval;
+            context.request_repaint_after(interval);
+            if let Some(status) = child.try_wait()? {
+                self.child = None;
+                self.exit_status = Some(status);
+            }
+        } else {
+            context.request_repaint_after(self.next_status_check - now);
+        }
+        Ok(())
+    }
+
+    pub fn process_id(&self) -> Option<u32> {
+        self.process_id
+    }
+
+    pub fn exit_status(&self) -> Option<&ExitStatus> {
+        self.exit_status.as_ref()
     }
 
     pub fn input(&self, events: &[egui::Event]) -> Result<(), String> {
@@ -290,6 +325,23 @@ impl Drop for Terminal {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn reaps_the_shell_and_retains_its_exit_status() {
+        let directory = tempfile::tempdir().unwrap();
+        let context = egui::Context::default();
+        let mut terminal = Terminal::start(directory.path(), context.clone()).unwrap();
+        #[cfg(not(windows))]
+        assert!(terminal.process_id().is_some());
+        terminal.send(b"exit 7\r".to_vec()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while terminal.exit_status().is_none() && Instant::now() < deadline {
+            terminal.update_process_status(&context).unwrap();
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(terminal.exit_status().map(ExitStatus::exit_code), Some(7));
+        assert!(terminal.child.is_none());
+    }
 
     #[test]
     fn shell_returns_command_output() {
