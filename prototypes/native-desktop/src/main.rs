@@ -871,7 +871,8 @@ impl eframe::App for ArcDesktop {
                         .repositories
                         .contains(&self.project)
                         .then_some(self.project.as_path());
-                    self.remote_review.show(ui, root);
+                    self.remote_review
+                        .show(ui, root, self.repository_status.as_ref());
                 } else if self.view == WorkspaceView::Verification {
                     let source = self
                         .repositories

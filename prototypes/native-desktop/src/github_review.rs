@@ -1,3 +1,4 @@
+use arc_workspace::git::RepositoryStatus;
 use arc_workspace::integrations::review::{ChecksState, ReviewOverview, ReviewState, ReviewTarget};
 use arc_workspace::integrations::GitHost;
 use eframe::egui;
@@ -6,61 +7,93 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
-type FetchResult = (PathBuf, Result<ReviewOverview, String>);
+type FetchResult = Result<ReviewOverview, String>;
+
+#[derive(Clone, PartialEq, Eq)]
+struct ReviewSelection {
+    root: PathBuf,
+    branch: String,
+    upstream: Option<String>,
+}
+
+impl ReviewSelection {
+    fn from_status(status: &RepositoryStatus) -> Option<Self> {
+        Some(Self {
+            root: status.root.clone(),
+            branch: status.branch.clone()?,
+            upstream: status.upstream.clone(),
+        })
+    }
+
+    fn matches(&self, status: &RepositoryStatus) -> bool {
+        self.root == status.root
+            && status.branch.as_deref() == Some(&self.branch)
+            && self.upstream == status.upstream
+    }
+}
 const MAX_CACHED_REPOSITORIES: usize = 16;
 
 #[derive(Default)]
 pub struct RemoteReview {
-    pending: Option<Receiver<FetchResult>>,
-    cached: VecDeque<(PathBuf, ReviewOverview)>,
-    error: Option<(PathBuf, String)>,
+    pending: Option<(ReviewSelection, Receiver<FetchResult>)>,
+    cached: VecDeque<(ReviewSelection, ReviewOverview)>,
+    error: Option<(ReviewSelection, String)>,
 }
 
 impl RemoteReview {
-    fn refresh(&mut self, context: &egui::Context, root: &Path) {
-        let project = root.to_path_buf();
+    fn refresh(&mut self, context: &egui::Context, selection: ReviewSelection) {
+        let requested = selection.clone();
         let context = context.clone();
         let (sender, receiver) = mpsc::sync_channel(1);
         self.error = None;
         match std::thread::Builder::new()
             .name("remote-review".to_owned())
             .spawn(move || {
-                let result = ReviewTarget::from_repository(&project)
+                let result = arc_workspace::git::inspect(&requested.root)
+                    .and_then(|status| {
+                        if !requested.matches(&status) {
+                            return Err(std::io::Error::other(
+                                "The selected branch changed. Refresh Git status and try again.",
+                            ));
+                        }
+                        ReviewTarget::from_status(&status)
+                    })
                     .and_then(ReviewTarget::fetch)
                     .map_err(|error| error.to_string());
-                let _ = sender.send((project, result));
+                let _ = sender.send(result);
                 context.request_repaint();
             }) {
-            Ok(_) => self.pending = Some(receiver),
+            Ok(_) => self.pending = Some((selection.clone(), receiver)),
             Err(_) => {
-                self.error = Some((
-                    root.to_path_buf(),
-                    "Could not start the review request.".to_owned(),
-                ))
+                self.error = Some((selection, "Could not start the review request.".to_owned()))
             }
         }
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, root: Option<&Path>) {
-        if let Some(result) = self.pending.as_ref().map(Receiver::try_recv) {
-            match result {
-                Ok((path, result)) => {
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        root: Option<&Path>,
+        status: Option<&RepositoryStatus>,
+    ) {
+        if let Some((selection, receiver)) = &self.pending {
+            match receiver.try_recv() {
+                Ok(result) => {
+                    let selection = selection.clone();
                     self.pending = None;
                     match result {
                         Ok(overview) => {
-                            self.cached.retain(|(cached_path, _)| *cached_path != path);
-                            self.cached.push_front((path, overview));
+                            self.cached.retain(|(cached, _)| *cached != selection);
+                            self.cached.push_front((selection, overview));
                             self.cached.truncate(MAX_CACHED_REPOSITORIES);
                         }
-                        Err(error) => self.error = Some((path, error)),
+                        Err(error) => self.error = Some((selection, error)),
                     }
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
+                    self.error =
+                        Some((selection.clone(), "Remote refresh interrupted.".to_owned()));
                     self.pending = None;
-                    if let Some(root) = root {
-                        self.error =
-                            Some((root.to_path_buf(), "Remote refresh interrupted.".to_owned()));
-                    }
                 }
                 Err(mpsc::TryRecvError::Empty) => (),
             }
@@ -68,6 +101,14 @@ impl RemoteReview {
         ui.heading("Remote review");
         let Some(root) = root else {
             ui.label("Attach a local Git repository to look up its review.");
+            return;
+        };
+        let Some(status) = status.filter(|status| status.root == root) else {
+            ui.label("Refresh Git status to look up this repository’s review.");
+            return;
+        };
+        let Some(selection) = ReviewSelection::from_status(status) else {
+            ui.label("Check out a branch to look up its remote review.");
             return;
         };
         ui.label(
@@ -80,16 +121,23 @@ impl RemoteReview {
             )
             .clicked()
         {
-            self.refresh(ui.ctx(), root);
+            self.refresh(ui.ctx(), selection.clone());
         }
         if self.pending.is_some() {
             ui.label("Reading remote review…");
         }
-        let error = self.error.as_ref().filter(|(path, _)| path == root);
+        let error = self
+            .error
+            .as_ref()
+            .filter(|(current, _)| *current == selection);
         if let Some((_, error)) = error {
             ui.label(error);
         }
-        let Some((_, overview)) = self.cached.iter().find(|(path, _)| path == root) else {
+        let Some((_, overview)) = self
+            .cached
+            .iter()
+            .find(|(current, _)| *current == selection)
+        else {
             return;
         };
 
@@ -147,5 +195,32 @@ impl RemoteReview {
         } else {
             ui.label("No open review found for this branch.");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cached_review_matches_its_local_branch_and_upstream() {
+        let mut status = RepositoryStatus {
+            root: PathBuf::from("repo"),
+            head: None,
+            branch: Some("topic".to_owned()),
+            upstream: Some("origin/remote-topic".to_owned()),
+            dirty: false,
+        };
+        let selection = ReviewSelection::from_status(&status).unwrap();
+
+        status.dirty = true;
+        assert!(selection.matches(&status));
+        status.branch = Some("other-topic".to_owned());
+        assert!(!selection.matches(&status));
+        status.branch = Some("topic".to_owned());
+        status.upstream = Some("fork/remote-topic".to_owned());
+        assert!(!selection.matches(&status));
+        status.branch = None;
+        assert!(ReviewSelection::from_status(&status).is_none());
     }
 }

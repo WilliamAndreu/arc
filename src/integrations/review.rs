@@ -47,9 +47,13 @@ pub struct ReviewOverview {
 
 impl ReviewTarget {
     pub fn from_repository(root: &Path) -> io::Result<Self> {
-        let status = git::inspect(root)?;
+        Self::from_status(&git::inspect(root)?)
+    }
+
+    pub fn from_status(status: &git::RepositoryStatus) -> io::Result<Self> {
         let branch = status
             .branch
+            .clone()
             .ok_or_else(|| io::Error::other("Check out a branch to look up its remote review"))?;
         let reference = format!("refs/heads/{branch}");
         let upstream = git::git(
