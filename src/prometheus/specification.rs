@@ -1,11 +1,13 @@
-use crate::{executable, git};
+use super::runtime::pinned_file;
+use crate::executable;
 use serde::Deserialize;
 use std::io::{self, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
 pub const ENGINE_COMMIT: &str = "36912129d8147a5dac8782791df24bfef853c880";
-const VALIDATOR_SHA256: &str = "e94231cb971c181cd096bf6a7a16bbfe3a4112d2251ece6f0187f8bec1c739f8";
+pub(super) const VALIDATOR_SHA256: &str =
+    "e94231cb971c181cd096bf6a7a16bbfe3a4112d2251ece6f0187f8bec1c739f8";
 const MAX_SPECIFICATION_BYTES: usize = 256 * 1024;
 
 const VALIDATE: &str = r#"
@@ -15,8 +17,6 @@ import sys
 
 payload = json.load(sys.stdin)
 source = payload["validator"].encode("utf-8")
-if hashlib.sha256(source).hexdigest() != sys.argv[1]:
-    sys.exit(3)
 
 namespace = {}
 exec(compile(source, "prometheus/specification.py", "exec"), namespace)
@@ -57,23 +57,13 @@ pub fn validate_specification(
             "Choose a Python installation outside the engine checkout",
         ));
     }
-    let source = git::git(
-        &engine,
-        &[
-            "--no-replace-objects",
-            "show",
-            &format!("{ENGINE_COMMIT}:prometheus/specification.py"),
-        ],
-    )
-    .map_err(|_| {
-        io::Error::other("The pinned Prometheus validator was not found in the checkout")
-    })?;
+    let source = pinned_file(&engine, "prometheus/specification.py", VALIDATOR_SHA256)?;
     let payload = serde_json::to_vec(&serde_json::json!({
         "validator": source,
         "specification": specification,
     }))?;
     let mut child = Command::new(python)
-        .args(["-I", "-S", "-B", "-c", VALIDATE, VALIDATOR_SHA256])
+        .args(["-I", "-S", "-B", "-c", VALIDATE])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -94,10 +84,6 @@ pub fn validate_specification(
         Some(2) => Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "The Prometheus specification is invalid",
-        )),
-        Some(3) => Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "The pinned Prometheus validator did not match its SHA-256",
         )),
         _ => Err(io::Error::other(
             "Could not validate the Prometheus specification",
