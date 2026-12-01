@@ -27,6 +27,8 @@ The public catalog listed 30 routes beginning with `agent-` on 2026-12-01. Use t
 
 In the agent tree, give each node a stable position during status updates. Support selection and branch expansion from the keyboard, along with an equivalent list for compact windows and assistive technology. Show the recorded role, current step and state. Present model, usage and context limits when reported. Link a selected node to the corresponding event, handoff, approval or diff.
 
+The initial Firefox inspection of Agent Tree confirmed a rendered public demo with explicit branch-fold buttons and a reset control. Use those behaviors to define the Arc component's expanded and collapsed states and focus restoration. Audit the remaining demos and their transitions during the design phase.
+
 ## Design and motion verification
 
 - Use Impeccable and its scripts for visual hierarchy and flow review. Use UI/UX Pro Max to cross-check desktop interaction, focus, density, and reduced motion.
