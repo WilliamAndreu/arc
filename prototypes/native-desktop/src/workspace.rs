@@ -2,7 +2,7 @@ use crate::file_tree::FileTree;
 use crate::verification::VerificationSnapshot;
 use arc_workspace::assistant::Assistant;
 use arc_workspace::git::{self, ChangedFile, RepositoryStatus};
-use arc_workspace::storage::{SavedDecision, WorkItemId, WorkItemStore};
+use arc_workspace::storage::{SavedDecision, SavedVerification, WorkItemId, WorkItemStore};
 use arc_workspace::WorkItem;
 use eframe::egui;
 use std::path::{Path, PathBuf};
@@ -21,6 +21,7 @@ pub enum WorkspaceEvent {
     ChangedFiles(PathBuf, Result<Vec<ChangedFile>, String>),
     FileTree(PathBuf, Result<FileTree, String>),
     Activity(Box<[u32; 84]>),
+    VerificationAttention(Result<Vec<SavedVerification>, String>),
     Decisions(Result<Vec<SavedDecision>, String>),
     DecisionSaved(Result<(), String>),
     ReviewBase(u64, Result<ReviewBase, String>),
@@ -49,6 +50,7 @@ enum Request {
         passed: bool,
     },
     RecordAssistant(Assistant),
+    LoadVerificationAttention,
     LoadDecisions,
     RecordDecision(PathBuf, String),
 }
@@ -120,6 +122,10 @@ impl Workspace {
         self.send(Request::RecordAssistant(assistant))
     }
 
+    pub fn load_verification_attention(&self) -> Result<(), String> {
+        self.send(Request::LoadVerificationAttention)
+    }
+
     pub fn load_decisions(&self) -> Result<(), String> {
         self.send(Request::LoadDecisions)
     }
@@ -172,9 +178,15 @@ fn run(
     ) {
         return Ok(());
     }
+    if !notify(Ok(verification_attention(&store, id))) {
+        return Ok(());
+    }
     for request in requests {
         let result = (|| {
             let (path, attach) = match request {
+                Request::LoadVerificationAttention => {
+                    return Ok(verification_attention(&store, id))
+                }
                 Request::Attach(path) => (path, true),
                 Request::Inspect(path) => (path, false),
                 Request::Review(root) => {
@@ -262,6 +274,14 @@ fn run(
         }
     }
     Ok(())
+}
+
+fn verification_attention(store: &WorkItemStore, id: WorkItemId) -> WorkspaceEvent {
+    WorkspaceEvent::VerificationAttention(
+        store
+            .verification_attention(id)
+            .map_err(|error| error.to_string()),
+    )
 }
 
 fn read_verification(

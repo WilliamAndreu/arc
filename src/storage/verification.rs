@@ -40,6 +40,36 @@ pub(super) fn migrate(migration: &Transaction<'_>) -> rusqlite::Result<()> {
 }
 
 impl WorkItemStore {
+    /// Return the newest failures whose repository has no later recorded check.
+    pub fn verification_attention(
+        &self,
+        work_item: WorkItemId,
+    ) -> Result<Vec<SavedVerification>, StorageError> {
+        let mut query = self.database.prepare(
+            "SELECT result.repository, result.revision, result.summary, result.recorded_at
+             FROM verification_results result
+             JOIN repositories attached
+               ON attached.work_item_id = result.work_item_id AND attached.path = result.repository
+             WHERE result.work_item_id = ?1 AND result.passed = 0
+               AND NOT EXISTS (
+                 SELECT 1 FROM verification_results newer
+                 WHERE newer.work_item_id = result.work_item_id AND newer.repository = result.repository
+                   AND newer.id > result.id
+               )
+             ORDER BY result.id DESC LIMIT 20",
+        )?;
+        let rows = query.query_map([work_item.value()], |row| {
+            Ok(SavedVerification {
+                repository: PathBuf::from(row.get::<_, String>(0)?),
+                revision: row.get(1)?,
+                summary: row.get(2)?,
+                passed: false,
+                recorded_at: row.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// Record a check that a person confirmed for a clean committed revision.
     pub fn record_verification(
         &mut self,
@@ -110,6 +140,43 @@ impl WorkItemStore {
 mod tests {
     use super::*;
     use crate::WorkItem;
+
+    #[test]
+    fn attention_only_includes_the_latest_check_for_attached_repositories() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().join("repo");
+        let mut item = WorkItem::new("Review changes").unwrap();
+        item.attach_repository(&root).unwrap();
+        let status = RepositoryStatus {
+            root,
+            head: Some("a".repeat(40)),
+            branch: Some("develop".to_owned()),
+            upstream: None,
+            dirty: false,
+        };
+        let mut store = WorkItemStore::open(&folder.path().join("workspace.db")).unwrap();
+        let id = store.create(&item).unwrap();
+        store
+            .record_verification(id, &status, "Earlier failure", false)
+            .unwrap();
+        store
+            .record_verification(id, &status, "Latest failure", false)
+            .unwrap();
+        let attention = store.verification_attention(id).unwrap();
+        assert_eq!(attention.len(), 1);
+        assert_eq!(attention[0].summary, "Latest failure");
+        store
+            .record_verification(id, &status, "Passed", true)
+            .unwrap();
+        assert!(store.verification_attention(id).unwrap().is_empty());
+        store
+            .record_verification(id, &status, "Failed again", false)
+            .unwrap();
+        store
+            .replace(id, &WorkItem::new("Detached repository").unwrap())
+            .unwrap();
+        assert!(store.verification_attention(id).unwrap().is_empty());
+    }
 
     #[test]
     fn restores_verification_from_a_clean_commit_and_flags_changed_revisions() {
