@@ -1,5 +1,9 @@
 //! Launch specifications for provider-owned CLI sessions.
 
+mod probe;
+
+pub use probe::{CliStatus, SignInStatus};
+
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};

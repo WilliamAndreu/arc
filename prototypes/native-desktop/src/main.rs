@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod assistant_status;
 mod decisions;
 mod document;
 mod file_tree;
@@ -12,6 +13,7 @@ mod workspace;
 
 use arc_workspace::assistant::Assistant;
 use arc_workspace::git::{ChangedFile, RepositoryStatus};
+use assistant_status::AssistantStatus;
 use decisions::Decisions;
 use document::Document;
 use eframe::egui::{self, Color32, RichText, TextEdit};
@@ -76,6 +78,7 @@ struct ArcDesktop {
     file_tree: Option<Result<FileTree, String>>,
     terminal_focused: bool,
     launch_assistant: Option<Assistant>,
+    assistant_status: AssistantStatus,
     model: String,
     view: WorkspaceView,
     decisions: Decisions,
@@ -114,6 +117,7 @@ impl ArcDesktop {
             file_tree: None,
             terminal_focused: false,
             launch_assistant: None,
+            assistant_status: AssistantStatus::default(),
             model: String::new(),
             view: WorkspaceView::Home,
             decisions: Decisions::default(),
@@ -523,6 +527,9 @@ impl ArcDesktop {
                     Err(error) => self.message = Some(error),
                 }
             }
+            if ui.button("Assistant availability").clicked() {
+                self.assistant_status.open(ui.ctx(), &self.project);
+            }
         });
         self.terminal_focused = false;
         if let Some(terminal) = self.terminals.get(&self.project) {
@@ -905,6 +912,7 @@ impl eframe::App for ArcDesktop {
                 ui.label("Open a text file to edit it and inspect your changes beside it.");
             }
         });
+        self.assistant_status.show(&context, &self.project);
     }
 }
 
