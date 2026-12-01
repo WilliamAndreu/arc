@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="Arc Preview" Manufacturer="Arc Contributors" Language="1033"
+           Version="$(var.Version)" UpgradeCode="41307055-5B85-49CE-B7AC-10AAFE448C17">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine" />
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer Arc Preview is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramMenuFolder" />
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLFOLDER" Name="Arc Preview">
+          <Component Id="ArcApp" Guid="*" Win64="yes">
+            <File Id="ArcExecutable" Source="$(var.Binary)" KeyPath="yes">
+              <Shortcut Id="ArcStart" Directory="ProgramMenuFolder" Name="Arc Preview"
+                        Advertise="yes" WorkingDirectory="INSTALLFOLDER" />
+            </File>
+          </Component>
+        </Directory>
+      </Directory>
+    </Directory>
+    <Feature Id="ArcPreview" Title="Arc Preview" Level="1">
+      <ComponentRef Id="ArcApp" />
+    </Feature>
+  </Product>
+</Wix>

@@ -28,10 +28,23 @@ jobs:
           persist-credentials: false
       - name: Build native preview
         run: cargo build --locked --release --manifest-path prototypes/native-desktop/Cargo.toml
+      - name: Package and verify installer payload
+        shell: pwsh
+        run: |
+          python prototypes/native-desktop/packaging/package-preview.py `
+            --binary-dir "$env:CARGO_TARGET_DIR/release" `
+            --output "$env:CARGO_TARGET_DIR/installers"
       - name: Upload binary
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: arc-preview-${{ runner.os }}-${{ runner.arch }}
           path: ${{ env.CARGO_TARGET_DIR }}/release/arc-native-prototype${{ runner.os == 'Windows' && '.exe' || '' }}
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload installer
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: arc-preview-installer-${{ runner.os }}-${{ runner.arch }}
+          path: ${{ env.CARGO_TARGET_DIR }}/installers/*
           if-no-files-found: error
           retention-days: 7
