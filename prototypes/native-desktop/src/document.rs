@@ -4,6 +4,15 @@ use std::path::{Path, PathBuf};
 
 const MAX_BYTES: u64 = 512 * 1024;
 
+pub fn review_text(bytes: Vec<u8>) -> io::Result<String> {
+    if bytes.len() as u64 > MAX_BYTES || bytes.contains(&0) {
+        return Err(io::Error::other(
+            "The Git version exceeds the text review limits",
+        ));
+    }
+    String::from_utf8(bytes).map_err(|_| io::Error::other("The Git version is not UTF-8 text"))
+}
+
 pub struct Document {
     pub path: PathBuf,
     pub original: String,
