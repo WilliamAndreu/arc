@@ -3,7 +3,9 @@
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::io::Read;
+mod runtime;
 mod specification;
+pub use runtime::PinnedRuntime;
 pub use specification::{validate_specification, ValidatedSpecification, ENGINE_COMMIT};
 
 const MAX_REPORT_BYTES: u64 = 8 * 1024 * 1024;
