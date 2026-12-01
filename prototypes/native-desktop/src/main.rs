@@ -18,6 +18,13 @@ use workspace::{Workspace, WorkspaceEvent};
 
 const MAX_OPEN_TERMINALS: usize = 4;
 
+enum DiffBase {
+    Opening,
+    Loading,
+    Revision(Option<String>),
+    Unavailable(String),
+}
+
 struct ArcDesktop {
     confirm_close: bool,
     close_approved: bool,
@@ -39,6 +46,8 @@ struct ArcDesktop {
     calendar_selection: usize,
     message: Option<String>,
     diff: Vec<(ChangeTag, String)>,
+    diff_base: DiffBase,
+    review_request_id: u64,
 }
 
 impl ArcDesktop {
@@ -69,6 +78,8 @@ impl ArcDesktop {
             calendar_selection: 83,
             message: None,
             diff: Vec::new(),
+            diff_base: DiffBase::Opening,
+            review_request_id: 0,
         }
     }
 
@@ -107,6 +118,18 @@ impl ArcDesktop {
                 self.document = Some(document);
                 self.message = None;
                 self.show_home = false;
+                self.diff_base = DiffBase::Opening;
+                if from_review {
+                    self.review_request_id += 1;
+                    self.diff_base = match self.workspace.review_base(
+                        self.review_request_id,
+                        self.project.clone(),
+                        path.to_path_buf(),
+                    ) {
+                        Ok(()) => DiffBase::Loading,
+                        Err(error) => DiffBase::Unavailable(error),
+                    };
+                }
                 self.update_diff();
             }
             Err(error) => self.message = Some(error.to_string()),
@@ -193,6 +216,22 @@ impl ArcDesktop {
                         self.changed_files = Some(result);
                     }
                 }
+                Ok(WorkspaceEvent::ReviewBase(id, result))
+                    if id == self.review_request_id
+                        && matches!(self.diff_base, DiffBase::Loading) =>
+                {
+                    if let Some(document) = &mut self.document {
+                        self.diff_base = match result {
+                            Ok(base) => {
+                                document.original = base.text;
+                                DiffBase::Revision(base.revision)
+                            }
+                            Err(error) => DiffBase::Unavailable(error),
+                        };
+                        self.update_diff();
+                    }
+                }
+                Ok(WorkspaceEvent::ReviewBase(..)) => {}
                 Err(message) => self.message = Some(message),
             }
         }
@@ -209,6 +248,7 @@ impl ArcDesktop {
         self.project = path;
         self.document = None;
         self.diff.clear();
+        self.diff_base = DiffBase::Opening;
         self.path.clear();
         self.branch_status = None;
         self.message = None;
@@ -546,7 +586,27 @@ impl eframe::App for ArcDesktop {
                                 )
                                 .changed();
                         });
-                    panes[1].strong("Changes since opening");
+                    match &self.diff_base {
+                        DiffBase::Opening => {
+                            panes[1].strong("Changes since opening");
+                        }
+                        DiffBase::Loading => {
+                            panes[1].label("Reading Git revision…");
+                            return;
+                        }
+                        DiffBase::Revision(Some(revision)) => {
+                            panes[1]
+                                .strong(format!("Changes against commit · {}", &revision[..12]))
+                                .on_hover_text(revision);
+                        }
+                        DiffBase::Revision(None) => {
+                            panes[1].strong("Changes against empty history");
+                        }
+                        DiffBase::Unavailable(error) => {
+                            panes[1].strong("Changes since opening");
+                            panes[1].label(format!("Git base unavailable. {error}"));
+                        }
+                    }
                     egui::ScrollArea::both()
                         .id_salt("diff")
                         .show(&mut panes[1], |ui| {

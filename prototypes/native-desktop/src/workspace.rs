@@ -3,7 +3,7 @@ use arc_workspace::git::{self, ChangedFile, RepositoryStatus};
 use arc_workspace::storage::{WorkItemId, WorkItemStore};
 use arc_workspace::WorkItem;
 use eframe::egui;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::thread;
 
@@ -18,12 +18,19 @@ pub enum WorkspaceEvent {
     Inspected(RepositoryStatus),
     ChangedFiles(PathBuf, Result<Vec<ChangedFile>, String>),
     Activity(Box<[u32; 84]>),
+    ReviewBase(u64, Result<ReviewBase, String>),
+}
+
+pub struct ReviewBase {
+    pub revision: Option<String>,
+    pub text: String,
 }
 
 enum Request {
     Attach(PathBuf),
     Inspect(PathBuf),
     Review(PathBuf),
+    ReviewBase(u64, PathBuf, PathBuf),
     RecordAssistant(Assistant),
 }
 
@@ -57,6 +64,10 @@ impl Workspace {
 
     pub fn review(&self, root: PathBuf) -> Result<(), String> {
         self.send(Request::Review(root))
+    }
+
+    pub fn review_base(&self, id: u64, root: PathBuf, path: PathBuf) -> Result<(), String> {
+        self.send(Request::ReviewBase(id, root, path))
     }
 
     pub fn record_assistant(&self, assistant: Assistant) -> Result<(), String> {
@@ -116,6 +127,10 @@ fn run(
                     let result = git::changed_files(&root).map_err(|error| error.to_string());
                     return Ok(WorkspaceEvent::ChangedFiles(root, result));
                 }
+                Request::ReviewBase(id, root, path) => {
+                    let result = read_review_base(&root, &path).map_err(|error| error.to_string());
+                    return Ok(WorkspaceEvent::ReviewBase(id, result));
+                }
                 Request::RecordAssistant(provider) => {
                     store
                         .record_assistant_start(today(), provider)
@@ -141,6 +156,16 @@ fn run(
         }
     }
     Ok(())
+}
+
+fn read_review_base(root: &Path, path: &Path) -> std::io::Result<ReviewBase> {
+    let revision = git::inspect(root)?.head;
+    let bytes = match &revision {
+        Some(revision) => git::file_at_revision(root, revision, path)?.unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let text = crate::document::review_text(bytes)?;
+    Ok(ReviewBase { revision, text })
 }
 
 fn today() -> i32 {
