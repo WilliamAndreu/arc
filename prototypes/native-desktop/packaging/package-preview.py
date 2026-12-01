@@ -118,6 +118,23 @@ def package_windows(binary, version, output, temporary):
     return package, check_payload(binary, extracted)
 
 
+def create_workspace_fixture(temporary):
+    repository = temporary / "workspace"
+    run("git", "-c", "init.templateDir=", "init", "-q", repository)
+    fixture = repository / "workspace.txt"
+    fixture.write_bytes(b"packaged workspace baseline\n")
+    run("git", "-C", repository, "add", fixture.name)
+    hooks = temporary / "empty-hooks"
+    hooks.mkdir()
+    run(
+        "git", "-C", repository, "-c", "user.name=Arc preview",
+        "-c", "user.email=arc-preview@example.invalid", "-c", "commit.gpgsign=false",
+        "-c", f"core.hooksPath={hooks}", "commit", "-qm", "Create workspace fixture",
+    )
+    fixture.write_bytes(b"packaged workspace working copy\n")
+    return repository
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary-dir", type=Path, required=True)
@@ -142,8 +159,9 @@ def main():
         package, executable = packager(binary, version, output, temporary)
         if options.launch_check:
             marker = temporary / "launch-ready.txt"
+            repository = create_workspace_fixture(temporary)
             result = subprocess.run(
-                [executable, "--smoke-launch", marker], cwd=temporary,
+                [executable, "--smoke-launch", marker], cwd=repository,
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 text=True, errors="replace", timeout=30,
             )
@@ -152,9 +170,9 @@ def main():
                 raise RuntimeError(
                     f"Arc launch exited {result.returncode}. {details or 'No diagnostics were emitted.'}"
                 )
-            if not marker.is_file() or marker.read_text(encoding="utf-8").strip() != "Arc workspace started":
-                raise RuntimeError("The packaged desktop app did not finish loading Home")
-            print(f"Verified the packaged workspace launch in {package}")
+            if not marker.is_file() or marker.read_text(encoding="utf-8").strip() != "Arc workspace verified":
+                raise RuntimeError("The packaged desktop app did not finish the workspace check")
+            print(f"Verified the packaged workspace launch, Git review, and saved edit in {package}")
     print(f"Verified package payload in {package}")
 
 

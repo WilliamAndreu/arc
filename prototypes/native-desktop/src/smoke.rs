@@ -1,12 +1,25 @@
-use crate::ArcDesktop;
+use crate::{ArcDesktop, DiffBase, OpenSource};
 use eframe::{egui, App, Frame, NativeOptions};
-use std::cell::Cell;
-use std::path::Path;
+use similar::ChangeTag;
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+const FIXTURE: &str = "workspace.txt";
+const BASELINE: &str = "packaged workspace baseline";
+const WORKING_COPY: &str = "packaged workspace working copy";
+const UPDATED: &str = "packaged workspace saved\n";
+
 pub fn launch(options: NativeOptions, marker: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let completed = Rc::new(Cell::new(false));
-    let app_completed = Rc::clone(&completed);
+    let repository = marker
+        .parent()
+        .ok_or("The smoke marker needs a directory")?
+        .join("workspace");
+    if std::env::current_dir()?.canonicalize()? != repository.canonicalize()? {
+        return Err("The smoke command must run in its temporary workspace fixture".into());
+    }
+    let result = Rc::new(RefCell::new(None));
+    let app_result = Rc::clone(&result);
     let data_directory = marker.with_extension("data");
     eframe::run_native(
         "Arc",
@@ -14,34 +27,106 @@ pub fn launch(options: NativeOptions, marker: &Path) -> Result<(), Box<dyn std::
         Box::new(move |creation| {
             Ok(Box::new(LaunchCheck {
                 app: ArcDesktop::new(&creation.egui_ctx, Some(data_directory)),
-                drew_home: false,
-                completed: app_completed,
+                repository,
+                stage: Stage::Home,
+                result: app_result,
             }))
         }),
     )?;
-    if !completed.get() {
-        return Err("Arc closed before its workspace finished loading".into());
-    }
-    std::fs::write(marker, "Arc workspace started\n")?;
+    result
+        .borrow_mut()
+        .take()
+        .ok_or("Arc closed before the packaged workspace check completed")??;
+    std::fs::write(marker, "Arc workspace verified\n")?;
     Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum Stage {
+    Home,
+    Attach,
+    Review,
+    Verify,
+    Finished,
 }
 
 struct LaunchCheck {
     app: ArcDesktop,
-    drew_home: bool,
-    completed: Rc<Cell<bool>>,
+    repository: PathBuf,
+    stage: Stage,
+    result: Rc<RefCell<Option<Result<(), String>>>>,
+}
+
+impl LaunchCheck {
+    fn advance(&mut self, context: &egui::Context) -> Result<(), String> {
+        if let Some(message) = &self.app.message {
+            return Err(message.clone());
+        }
+        match self.stage {
+            Stage::Home if self.app.activity.is_some() => {
+                self.app.workspace.attach(self.repository.clone())?;
+                self.stage = Stage::Attach;
+            }
+            Stage::Attach if self.app.repository_status.is_some() => {
+                self.app.open_file(Path::new(FIXTURE), OpenSource::Review);
+                self.stage = Stage::Review;
+            }
+            Stage::Review if matches!(self.app.diff_base, DiffBase::Revision(_)) => {
+                let expected_removal =
+                    self.app.diff.iter().any(|(tag, line)| {
+                        *tag == ChangeTag::Delete && line.trim_end() == BASELINE
+                    });
+                if !expected_removal {
+                    return Err("The review did not show the committed fixture line".to_owned());
+                }
+                let document = self
+                    .app
+                    .document
+                    .as_mut()
+                    .ok_or("The fixture did not open")?;
+                if document.text.trim_end() != WORKING_COPY {
+                    return Err("The workspace fixture content is unexpected".to_owned());
+                }
+                document.text = UPDATED.to_owned();
+                self.app.update_diff();
+                self.app.save();
+                self.stage = Stage::Verify;
+                context.request_repaint();
+            }
+            Stage::Review => {
+                if let DiffBase::Unavailable(error) = &self.app.diff_base {
+                    return Err(format!(
+                        "Arc could not read the committed fixture revision. {error}"
+                    ));
+                }
+            }
+            Stage::Verify => {
+                let text = std::fs::read_to_string(self.app.project.join(FIXTURE))
+                    .map_err(|error| error.to_string())?;
+                if text != UPDATED {
+                    return Err("The fixture edit was not saved to disk".to_owned());
+                }
+                self.finish(context, Ok(()));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn finish(&mut self, context: &egui::Context, result: Result<(), String>) {
+        self.stage = Stage::Finished;
+        *self.result.borrow_mut() = Some(result);
+        context.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
 }
 
 impl App for LaunchCheck {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut Frame) {
         self.app.ui(ui, frame);
-        if self.drew_home {
-            self.completed.set(true);
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-        } else if self.app.activity.is_some() {
-            // Let eframe present the populated Home before requesting closure.
-            self.drew_home = true;
-            ui.ctx().request_repaint();
+        if !matches!(self.stage, Stage::Finished) {
+            if let Err(error) = self.advance(ui.ctx()) {
+                self.finish(ui.ctx(), Err(error));
+            }
         }
     }
 }
