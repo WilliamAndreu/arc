@@ -9,6 +9,7 @@ mod github_review;
 mod home;
 mod jira_issue;
 mod project_rules;
+mod prometheus_report;
 mod smoke;
 mod syntax;
 mod terminal;
@@ -27,6 +28,7 @@ use file_tree::FileTree;
 use find::FindInFile;
 use github_review::RemoteReview;
 use jira_issue::JiraIssue;
+use prometheus_report::PrometheusReport;
 use similar::{ChangeTag, TextDiff};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -46,6 +48,7 @@ enum WorkspaceView {
     Verification,
     RemoteReview,
     Jira,
+    Prometheus,
 }
 
 enum DiffBase {
@@ -98,6 +101,7 @@ struct ArcDesktop {
     decisions: Decisions,
     verification: VerificationView,
     remote_review: RemoteReview,
+    prometheus_report: PrometheusReport,
     jira_issue: JiraIssue,
     activity: Option<[u32; 84]>,
     verification_attention: Option<Result<Vec<SavedVerification>, String>>,
@@ -139,6 +143,7 @@ impl ArcDesktop {
             decisions: Decisions::default(),
             verification: VerificationView::default(),
             remote_review: RemoteReview::default(),
+            prometheus_report: PrometheusReport::default(),
             jira_issue: JiraIssue::default(),
             activity: None,
             verification_attention: None,
@@ -730,6 +735,7 @@ impl eframe::App for ArcDesktop {
                         "Remote review",
                     );
                     ui.selectable_value(&mut self.view, WorkspaceView::Jira, "Jira");
+                    ui.selectable_value(&mut self.view, WorkspaceView::Prometheus, "Prometheus");
                     let mut selected = None;
                     egui::ComboBox::from_id_salt("repositories")
                         .selected_text(
@@ -860,7 +866,9 @@ impl eframe::App for ArcDesktop {
         egui::CentralPanel::default()
             .frame(theme::content())
             .show_inside(ui, |ui| {
-                if self.view == WorkspaceView::Jira {
+                if self.view == WorkspaceView::Prometheus {
+                    self.prometheus_report.show(ui);
+                } else if self.view == WorkspaceView::Jira {
                     let branch = self
                         .repository_status
                         .as_ref()
