@@ -91,37 +91,6 @@ impl FindInFile {
             None
         }
     }
-
-    pub fn layout(
-        ui: &egui::Ui,
-        text: &str,
-        width: f32,
-        range: Option<&Range<usize>>,
-    ) -> std::sync::Arc<egui::Galley> {
-        let format = egui::TextFormat {
-            font_id: egui::TextStyle::Monospace.resolve(ui.style()),
-            color: ui.visuals().text_color(),
-            ..Default::default()
-        };
-        let mut job = egui::text::LayoutJob::default();
-        job.wrap.max_width = width;
-        if let Some(range) = range.filter(|range| text.get((*range).clone()).is_some()) {
-            job.append(&text[..range.start], 0.0, format.clone());
-            job.append(
-                &text[range.clone()],
-                0.0,
-                egui::TextFormat {
-                    background: ui.visuals().selection.bg_fill,
-                    color: egui::Color32::from_rgb(240, 245, 251),
-                    ..format.clone()
-                },
-            );
-            job.append(&text[range.end..], 0.0, format);
-        } else {
-            job.append(text, 0.0, format);
-        }
-        ui.fonts_mut(|fonts| fonts.layout_job(job))
-    }
 }
 
 fn count_matches(text: &str, query: &str) -> usize {

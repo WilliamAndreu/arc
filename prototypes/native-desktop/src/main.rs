@@ -5,6 +5,7 @@ mod document;
 mod find;
 mod home;
 mod project_rules;
+mod syntax;
 mod terminal;
 mod workspace;
 
@@ -18,6 +19,7 @@ use similar::{ChangeTag, TextDiff};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use syntax::SyntaxHighlighting;
 use terminal::Terminal;
 use workspace::{Workspace, WorkspaceEvent};
 
@@ -68,6 +70,7 @@ struct ArcDesktop {
     diff_base: DiffBase,
     review_request_id: u64,
     find: FindInFile,
+    syntax: SyntaxHighlighting,
     disk_comparison: Option<DiskComparison>,
     disk_request_id: u64,
 }
@@ -104,6 +107,7 @@ impl ArcDesktop {
             diff_base: DiffBase::Opening,
             review_request_id: 0,
             find: FindInFile::default(),
+            syntax: SyntaxHighlighting::default(),
             disk_comparison: None,
             disk_request_id: 0,
         }
@@ -664,6 +668,7 @@ impl eframe::App for ArcDesktop {
                     let found = self
                         .find
                         .show(&mut panes[0], &document.text, find_requested);
+                    let syntax = self.syntax.update(&context, &document.path, &document.text);
                     egui::ScrollArea::both()
                         .id_salt("editor")
                         .show(&mut panes[0], |ui| {
@@ -672,17 +677,18 @@ impl eframe::App for ArcDesktop {
                                 .filter(|found| found.reveal)
                                 .map(|found| document.text[..found.range.start].chars().count());
                             let mut layout = |ui: &egui::Ui, text: &dyn egui::TextBuffer, width| {
-                                FindInFile::layout(
+                                syntax::layout(
                                     ui,
                                     text.as_str(),
                                     width,
+                                    syntax,
                                     found.as_ref().map(|found| &found.range),
                                 )
                             };
                             let editor = TextEdit::multiline(&mut document.text)
                                 .code_editor()
                                 .desired_width(f32::INFINITY);
-                            let output = if found.is_some() {
+                            let output = if found.is_some() || syntax.is_some() {
                                 editor.layouter(&mut layout).show(ui)
                             } else {
                                 editor.show(ui)
