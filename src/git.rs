@@ -1,5 +1,6 @@
 //! Read-only Git inspection for local workspace repositories.
 
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -47,6 +48,68 @@ pub fn changed_files(root: &Path) -> io::Result<Vec<ChangedFile>> {
         .collect()
 }
 
+/// Read a regular file at a resolved commit. A path absent at the commit has no base.
+pub fn file_at_revision(root: &Path, revision: &str, path: &Path) -> io::Result<Option<Vec<u8>>> {
+    if !is_object_id(revision.as_bytes()) || !is_repository_path(path) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Review requires a commit ID and a repository-relative path",
+        ));
+    }
+    let mut git_path = OsString::new();
+    for component in path.components() {
+        if !git_path.is_empty() {
+            git_path.push("/");
+        }
+        git_path.push(component.as_os_str());
+    }
+    let listing = git_bytes(
+        root,
+        &[
+            OsStr::new("--no-replace-objects"),
+            OsStr::new("--literal-pathspecs"),
+            OsStr::new("ls-tree"),
+            OsStr::new("--full-tree"),
+            OsStr::new("-z"),
+            OsStr::new(revision),
+            OsStr::new("--"),
+            &git_path,
+        ],
+    )?;
+    if listing.is_empty() {
+        return Ok(None);
+    }
+    let (metadata, _) = listing.split_at(
+        listing
+            .iter()
+            .position(|byte| *byte == b'\t')
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Invalid Git tree entry"))?,
+    );
+    let fields = metadata.split(|byte| *byte == b' ').collect::<Vec<_>>();
+    let [b"100644" | b"100755", b"blob", object] = fields.as_slice() else {
+        return Err(io::Error::other("The revision path is not a regular file"));
+    };
+    if !is_object_id(object) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid Git blob ID",
+        ));
+    }
+    let object = std::str::from_utf8(object).expect("Git object ID is ASCII hex");
+    git_bytes(root, &["--no-replace-objects", "cat-file", "blob", object]).map(Some)
+}
+
+fn is_object_id(value: &[u8]) -> bool {
+    matches!(value.len(), 40 | 64) && value.iter().all(u8::is_ascii_hexdigit)
+}
+
+fn is_repository_path(path: &Path) -> bool {
+    !path.as_os_str().is_empty()
+        && path
+            .components()
+            .all(|component| matches!(component, std::path::Component::Normal(_)))
+}
+
 fn parse_changed_file(record: &[u8]) -> io::Result<ChangedFile> {
     let [index_status, worktree_status, b' ', path @ ..] = record else {
         return Err(io::Error::new(
@@ -64,11 +127,7 @@ fn parse_changed_file(record: &[u8]) -> io::Result<ChangedFile> {
         std::str::from_utf8(path)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?,
     );
-    if path.as_os_str().is_empty()
-        || !path
-            .components()
-            .all(|component| matches!(component, std::path::Component::Normal(_)))
-    {
+    if !is_repository_path(&path) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "Invalid Git status path",
@@ -99,7 +158,7 @@ fn git(directory: &Path, arguments: &[&str]) -> io::Result<String> {
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
-fn git_bytes(directory: &Path, arguments: &[&str]) -> io::Result<Vec<u8>> {
+fn git_bytes(directory: &Path, arguments: &[impl AsRef<OsStr>]) -> io::Result<Vec<u8>> {
     let mut command = Command::new(crate::executable::resolve("git", directory)?);
     for key in [
         "GIT_DIR",
@@ -112,6 +171,7 @@ fn git_bytes(directory: &Path, arguments: &[&str]) -> io::Result<Vec<u8>> {
         command.env_remove(key);
     }
     let mut process = command
+        .env("GIT_NO_LAZY_FETCH", "1")
         .args(["--no-optional-locks", "-c", "core.fsmonitor=false", "-C"])
         .arg(directory)
         .args(arguments)
@@ -128,15 +188,10 @@ fn git_bytes(directory: &Path, arguments: &[&str]) -> io::Result<Vec<u8>> {
     let exit = process.wait()?;
     read?;
     if bytes.len() as u64 > MAX_GIT_OUTPUT {
-        return Err(io::Error::other(
-            "Git status exceeds the workspace output limit",
-        ));
+        return Err(io::Error::other("Git output exceeds the workspace limit"));
     }
     if !exit.success() {
-        return Err(io::Error::other(format!(
-            "Git {} failed ({exit})",
-            arguments[0]
-        )));
+        return Err(io::Error::other(format!("Git inspection failed ({exit})")));
     }
     Ok(bytes)
 }
@@ -167,6 +222,44 @@ fn parse_status(root: PathBuf, output: &str) -> RepositoryStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_literal_paths_at_the_requested_revision() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        git(root, &["init"]).unwrap();
+        let path = PathBuf::from("src").join("[sample].txt");
+        std::fs::create_dir(root.join("src")).unwrap();
+        std::fs::write(root.join(&path), "committed").unwrap();
+        git(root, &["add", "--", "."]).unwrap();
+        git(
+            root,
+            &[
+                "-c",
+                "user.name=Arc Test",
+                "-c",
+                "user.email=arc@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-m",
+                "Record baseline",
+            ],
+        )
+        .unwrap();
+        let revision = git(root, &["rev-parse", "HEAD"]).unwrap();
+        std::fs::write(root.join(&path), "working tree").unwrap();
+        assert_eq!(
+            file_at_revision(root, revision.trim(), &path).unwrap(),
+            Some(b"committed".to_vec())
+        );
+        assert_eq!(
+            file_at_revision(root, revision.trim(), Path::new("missing.txt")).unwrap(),
+            None
+        );
+        assert!(file_at_revision(root, "HEAD", &path).is_err());
+        assert!(file_at_revision(root, revision.trim(), Path::new("../outside")).is_err());
+    }
 
     #[test]
     fn reads_staged_and_untracked_paths_from_git() {
