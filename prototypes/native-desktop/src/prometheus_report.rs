@@ -1,4 +1,6 @@
-use arc_workspace::prometheus::{read_summary, RunStatus, RunSummary, TaskStatus};
+use arc_workspace::prometheus::{
+    read_summary, ReviewSummary, RunStatus, RunSummary, SkillHash, TaskStatus, TaskSummary, Verdict,
+};
 use eframe::egui;
 use std::fs::File;
 use std::path::Path;
@@ -11,6 +13,7 @@ pub struct PrometheusReport {
     path: String,
     pending: Option<Receiver<ReportResult>>,
     result: Option<ReportResult>,
+    selected_task: Option<String>,
 }
 
 impl PrometheusReport {
@@ -55,45 +58,66 @@ impl PrometheusReport {
         } else if let Some(result) = &self.result {
             match result {
                 Ok(report) => {
-                    ui.add_space(12.0);
-                    ui.strong(match report.status {
-                        RunStatus::CandidateReviewed => "Candidate reviewed",
-                        RunStatus::Verified => "Verified",
-                        RunStatus::Blocked => "Blocked",
-                    });
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("Base commit");
-                        ui.monospace(&report.base_commit);
-                    });
-                    ui.label(match &report.verification {
-                        Some(verification) if verification.passed => "Verification passed",
-                        Some(_) => "Verification failed",
-                        None => "Verification pending",
-                    });
-                    ui.add_space(8.0);
-                    ui.separator();
-                    if report.tasks.is_empty() {
-                        ui.label("No tasks were reviewed.");
-                    }
-                    egui::ScrollArea::vertical().show_rows(
-                        ui,
-                        22.0,
-                        report.tasks.len(),
-                        |ui, rows| {
-                            for (name, task) in
-                                report.tasks.iter().skip(rows.start).take(rows.len())
-                            {
-                                ui.horizontal(|ui| {
-                                    ui.label(match task.status {
-                                        TaskStatus::Reviewed => "Reviewed",
-                                        TaskStatus::Blocked => "Blocked",
-                                        TaskStatus::BlockedDependency => "Blocked by dependency",
-                                    });
-                                    ui.add(egui::Label::new(name).truncate());
-                                });
+                    egui::ScrollArea::vertical()
+                        .id_salt("prometheus-report-details")
+                        .show(ui, |ui| {
+                            ui.add_space(12.0);
+                            ui.strong(match report.status {
+                                RunStatus::CandidateReviewed => "Candidate reviewed",
+                                RunStatus::Verified => "Verified",
+                                RunStatus::Blocked => "Blocked",
+                            });
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label("Base commit");
+                                ui.monospace(&report.base_commit);
+                            });
+                            ui.label(match &report.verification {
+                                Some(verification) if verification.passed => "Verification passed",
+                                Some(_) => "Verification failed",
+                                None => "Verification pending",
+                            });
+                            ui.add_space(8.0);
+                            if let Some(design) = &report.design {
+                                show_review(ui, "Design review", design);
                             }
-                        },
-                    );
+                            ui.separator();
+                            if report.tasks.is_empty() {
+                                ui.label("No tasks were reviewed.");
+                                return;
+                            }
+
+                            ui.strong("Tasks");
+                            let mut selected = self.selected_task.as_deref();
+                            egui::ScrollArea::vertical()
+                                .id_salt("prometheus-tasks")
+                                .max_height(136.0)
+                                .show_rows(ui, 22.0, report.tasks.len(), |ui, rows| {
+                                    for (name, task) in
+                                        report.tasks.iter().skip(rows.start).take(rows.len())
+                                    {
+                                        let row = format!("{name} · {}", task_status(&task.status));
+                                        if ui
+                                            .selectable_label(selected == Some(name.as_str()), row)
+                                            .clicked()
+                                        {
+                                            selected = Some(name.as_str());
+                                        }
+                                    }
+                                });
+
+                            if selected != self.selected_task.as_deref() {
+                                self.selected_task = selected.map(str::to_owned);
+                            }
+                            if let Some((name, task)) = self
+                                .selected_task
+                                .as_ref()
+                                .and_then(|name| report.tasks.get_key_value(name))
+                            {
+                                ui.add_space(8.0);
+                                ui.separator();
+                                show_attempts(ui, name, task);
+                            }
+                        });
                 }
                 Err(error) => {
                     ui.label(error);
@@ -104,6 +128,7 @@ impl PrometheusReport {
 
     fn open(&mut self, context: &egui::Context) {
         self.result = None;
+        self.selected_task = None;
         let path = Path::new(self.path.trim());
         if !path.is_absolute() {
             self.result = Some(Err("Enter an absolute path to the report.".to_owned()));
@@ -127,6 +152,70 @@ impl PrometheusReport {
             ));
         }
     }
+}
+
+fn task_status(status: &TaskStatus) -> &'static str {
+    match status {
+        TaskStatus::Reviewed => "Reviewed",
+        TaskStatus::Blocked => "Blocked",
+        TaskStatus::BlockedDependency => "Blocked by dependency",
+    }
+}
+
+fn show_attempts(ui: &mut egui::Ui, name: &str, task: &TaskSummary) {
+    ui.strong(format!("{name} · Attempts"));
+    if task.attempts.is_empty() {
+        ui.label("No attempts recorded.");
+        return;
+    }
+    ui.push_id(name, |ui| {
+        for (index, attempt) in task.attempts.iter().enumerate() {
+            egui::CollapsingHeader::new(format!("Attempt {}", index + 1))
+                .id_salt(index)
+                .default_open(index + 1 == task.attempts.len())
+                .show(ui, |ui| {
+                    if attempt.failure_recorded {
+                        ui.label("The engine recorded a failure for this attempt.");
+                    }
+                    if let Some(hash) = &attempt.implementation_skill_sha256 {
+                        show_skill(ui, "Implementation skill", hash);
+                    }
+                    if let Some(review) = &attempt.review {
+                        show_review(ui, "Candidate review", review);
+                    }
+                    if let Some(review) = &attempt.security_review {
+                        show_review(ui, "Security review", review);
+                    }
+                    if attempt.implementation_skill_sha256.is_none()
+                        && attempt.review.is_none()
+                        && attempt.security_review.is_none()
+                        && !attempt.failure_recorded
+                    {
+                        ui.label("No skill or review evidence recorded.");
+                    }
+                });
+        }
+    });
+}
+
+fn show_review(ui: &mut egui::Ui, label: &str, review: &ReviewSummary) {
+    let verdict = match review.verdict {
+        Verdict::Approved => "Approved",
+        Verdict::ChangesRequested => "Changes requested",
+    };
+    ui.label(format!("{label} · {verdict}"));
+    show_skill(ui, "Review skill", &review.skill_sha256);
+}
+
+fn show_skill(ui: &mut egui::Ui, label: &str, hash: &SkillHash) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(label);
+        let hash = hash.as_str();
+        ui.monospace(&hash[..12]).on_hover_text(hash);
+        if ui.small_button("Copy SHA-256").clicked() {
+            ui.ctx().copy_text(hash.to_owned());
+        }
+    });
 }
 
 fn read_report(path: &Path) -> ReportResult {
