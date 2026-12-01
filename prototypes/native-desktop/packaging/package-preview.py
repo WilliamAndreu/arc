@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""Build and check an installable Arc preview on the current desktop platform."""
+
+import argparse
+import filecmp
+import os
+from pathlib import Path
+import platform
+import plistlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import tomllib
+
+
+PACKAGE_DIR = Path(__file__).resolve().parent
+PACKAGE_ID = "dev.arc.preview"
+APP_NAME = "Arc Preview"
+
+
+def run(*arguments):
+    subprocess.run(arguments, check=True)
+
+
+def check_payload(binary, extracted):
+    matches = list(extracted.rglob(binary.name))
+    if len(matches) != 1 or not filecmp.cmp(binary, matches[0], shallow=False):
+        raise RuntimeError(f"Package payload differs from {binary.name}")
+
+
+def package_linux(binary, version, output, temporary):
+    arch = subprocess.check_output(["dpkg", "--print-architecture"], text=True).strip()
+    versions = subprocess.check_output(["readelf", "--version-info", binary], text=True)
+    glibc = max(tuple(map(int, match.split("."))) for match in re.findall(r"GLIBC_([0-9.]+)", versions))
+    minimum_glibc = ".".join(map(str, glibc))
+    root = temporary / "deb-root"
+    control = root / "DEBIAN" / "control"
+    control.parent.mkdir(parents=True)
+    control.write_text(
+        f"Package: arc-preview\nVersion: {version}\nArchitecture: {arch}\n"
+        "Maintainer: Arc Contributors\nSection: devel\nPriority: optional\n"
+        f"Depends: libc6 (>= {minimum_glibc}), libgcc-s1, libegl1, libgl1, "
+        "libwayland-client0, libwayland-cursor0, libx11-6, libx11-xcb1, libxcb1, "
+        "libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, libxrandr2\n"
+        "Recommends: git\n"
+        "Description: Arc native desktop workspace preview\n",
+        encoding="utf-8",
+    )
+    install = root / "usr" / "bin" / "arc-preview"
+    install.parent.mkdir(parents=True)
+    shutil.copyfile(binary, install)
+    install.chmod(0o755)
+    launcher = root / "usr" / "share" / "applications" / "dev.arc.preview.desktop"
+    launcher.parent.mkdir(parents=True)
+    launcher.write_text(
+        "[Desktop Entry]\nType=Application\nName=Arc Preview\n"
+        "Exec=/usr/bin/arc-preview\nIcon=utilities-terminal\nTerminal=false\n"
+        "Categories=Development;\n",
+        encoding="utf-8",
+    )
+    package = output / f"arc-preview_{version}_{arch}.deb"
+    run("dpkg-deb", "--root-owner-group", "--build", root, package)
+    extracted = temporary / "deb-payload"
+    run("dpkg-deb", "--extract", package, extracted)
+    check_payload(install, extracted)
+    if not (extracted / launcher.relative_to(root)).is_file():
+        raise RuntimeError("The Debian payload is missing its desktop launcher")
+    return package
+
+
+def package_macos(binary, version, output, temporary):
+    bundle = temporary / f"{APP_NAME}.app"
+    contents = bundle / "Contents"
+    install = contents / "MacOS" / "arc-preview"
+    install.parent.mkdir(parents=True)
+    shutil.copyfile(binary, install)
+    install.chmod(0o755)
+    with (contents / "Info.plist").open("wb") as file:
+        plistlib.dump(
+            {
+                "CFBundleExecutable": install.name,
+                "CFBundleIdentifier": PACKAGE_ID,
+                "CFBundleInfoDictionaryVersion": "6.0",
+                "CFBundleName": APP_NAME,
+                "CFBundlePackageType": "APPL",
+                "CFBundleShortVersionString": version,
+                "CFBundleVersion": version,
+                "NSHighResolutionCapable": True,
+            },
+            file,
+        )
+    run("codesign", "--force", "--sign", "-", bundle)
+    run("codesign", "--verify", bundle)
+    package = output / f"arc-preview_{version}_{platform.machine()}.pkg"
+    run("pkgbuild", "--component", bundle, "--identifier", f"{PACKAGE_ID}.installer",
+        "--version", version, "--install-location", "/Applications", package)
+    extracted = temporary / "pkg-payload"
+    run("pkgutil", "--expand-full", package, extracted)
+    check_payload(install, extracted)
+    return package
+
+
+def package_windows(binary, version, output, temporary):
+    if platform.machine().lower() not in ("amd64", "x86_64"):
+        raise RuntimeError("The preview MSI currently targets x64")
+    default_wix = Path(os.environ["ProgramFiles(x86)"]) / "WiX Toolset v3.14"
+    wix_bin = Path(os.environ.get("WIX", default_wix)) / "bin"
+    source = PACKAGE_DIR / "preview.wxs"
+    compiled = temporary / "preview.wixobj"
+    package = output / f"arc-preview_{version}_x64.msi"
+    run(wix_bin / "candle.exe", "-nologo", "-arch", "x64", f"-dVersion={version}",
+        f"-dBinary={binary}", "-out", compiled, source)
+    run(wix_bin / "light.exe", "-nologo", "-spdb", "-out", package, compiled)
+    extracted = temporary / "msi-payload"
+    run("msiexec.exe", "/a", package, "/qn", "/norestart", f"TARGETDIR={extracted}")
+    check_payload(binary, extracted)
+    return package
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary-dir", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    options = parser.parse_args()
+    with (PACKAGE_DIR.parent / "Cargo.toml").open("rb") as manifest:
+        version = tomllib.load(manifest)["package"]["version"]
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        raise ValueError(f"Unexpected preview package version {version}")
+    executable = "arc-native-prototype.exe" if sys.platform == "win32" else "arc-native-prototype"
+    binary = (options.binary_dir / executable).resolve(strict=True)
+    output = options.output.resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    packager = {
+        "linux": package_linux,
+        "darwin": package_macos,
+        "win32": package_windows,
+    }[sys.platform]
+    with tempfile.TemporaryDirectory(prefix="arc-package-") as directory:
+        package = packager(binary, version, output, Path(directory))
+    print(f"Verified package payload in {package}")
+
+
+if __name__ == "__main__":
+    main()

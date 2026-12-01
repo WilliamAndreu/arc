@@ -12,6 +12,8 @@ cargo run --release --locked --manifest-path prototypes/native-desktop/Cargo.tom
 
 Attach local Git repositories to restore them at the next launch. Open a UTF-8 file to edit it and inspect the diff against the opened snapshot. Start a terminal session in the selected repository.
 
+The **Desktop preview artifacts** workflow publishes GitHub Actions downloads named `arc-preview-installer-*`. It builds a Debian package for Linux, a macOS installer package, and a Windows x64 MSI. The workflow expands each installer and verifies the executable payload. Preview packages use development signing where the platform requires it. Distribution signing and packaged desktop smoke tests are first-release requirements.
+
 ## Development
 
 Arc targets Windows, Linux, and macOS. The preview uses eframe with native rendering and a platform PTY. The component inventory maps the shadcn/ui and Affect UI references to native workflows.
