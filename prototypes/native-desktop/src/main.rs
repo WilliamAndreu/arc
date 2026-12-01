@@ -9,6 +9,7 @@ mod github_review;
 mod home;
 mod jira_issue;
 mod project_rules;
+mod prometheus_preflight;
 mod prometheus_report;
 mod smoke;
 mod syntax;
@@ -28,6 +29,7 @@ use file_tree::FileTree;
 use find::FindInFile;
 use github_review::RemoteReview;
 use jira_issue::JiraIssue;
+use prometheus_preflight::PrometheusPreflight;
 use prometheus_report::PrometheusReport;
 use similar::{ChangeTag, TextDiff};
 use std::collections::HashMap;
@@ -102,6 +104,8 @@ struct ArcDesktop {
     verification: VerificationView,
     remote_review: RemoteReview,
     prometheus_report: PrometheusReport,
+    prometheus_preflight: PrometheusPreflight,
+    show_prometheus_preflight: bool,
     jira_issue: JiraIssue,
     activity: Option<[u32; 84]>,
     verification_attention: Option<Result<Vec<SavedVerification>, String>>,
@@ -144,6 +148,8 @@ impl ArcDesktop {
             verification: VerificationView::default(),
             remote_review: RemoteReview::default(),
             prometheus_report: PrometheusReport::default(),
+            prometheus_preflight: PrometheusPreflight::default(),
+            show_prometheus_preflight: false,
             jira_issue: JiraIssue::default(),
             activity: None,
             verification_attention: None,
@@ -867,6 +873,23 @@ impl eframe::App for ArcDesktop {
             .frame(theme::content())
             .show_inside(ui, |ui| {
                 if self.view == WorkspaceView::Prometheus {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.selectable_value(&mut self.show_prometheus_preflight, false, "Reports");
+                        ui.selectable_value(
+                            &mut self.show_prometheus_preflight,
+                            true,
+                            "Validate specification",
+                        );
+                    });
+                    ui.separator();
+                    if self.show_prometheus_preflight {
+                        let project = self
+                            .repositories
+                            .contains(&self.project)
+                            .then_some(self.project.as_path());
+                        self.prometheus_preflight.show(ui, project);
+                        return;
+                    }
                     let status = self.repository_status.as_ref().filter(|status| {
                         status.root == self.project && self.repositories.contains(&self.project)
                     });
