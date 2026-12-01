@@ -34,7 +34,19 @@ fn read_text(path: &Path) -> io::Result<String> {
 
 impl Document {
     pub fn open(path: &Path) -> io::Result<Self> {
-        let path = fs::canonicalize(path)?;
+        Self::open_resolved(fs::canonicalize(path)?)
+    }
+
+    pub fn open_in_repository(root: &Path, path: &Path) -> io::Result<Self> {
+        let root = fs::canonicalize(root)?;
+        let path = fs::canonicalize(root.join(path))?;
+        if !path.starts_with(&root) {
+            return Err(io::Error::other("The file points outside the repository"));
+        }
+        Self::open_resolved(path)
+    }
+
+    fn open_resolved(path: PathBuf) -> io::Result<Self> {
         let text = read_text(&path)?;
         Ok(Self {
             path,
@@ -82,6 +94,23 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opens_only_files_within_the_repository_from_review() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().join("repo");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("inside.txt"), "inside").unwrap();
+        fs::write(folder.path().join("outside.txt"), "outside").unwrap();
+
+        assert_eq!(
+            Document::open_in_repository(&root, Path::new("inside.txt"))
+                .unwrap()
+                .text,
+            "inside"
+        );
+        assert!(Document::open_in_repository(&root, Path::new("../outside.txt")).is_err());
+    }
 
     #[test]
     fn saves_without_changing_original_diff_base() {

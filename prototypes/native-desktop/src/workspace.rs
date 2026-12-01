@@ -1,5 +1,5 @@
 use arc_workspace::assistant::Assistant;
-use arc_workspace::git::{self, RepositoryStatus};
+use arc_workspace::git::{self, ChangedFile, RepositoryStatus};
 use arc_workspace::storage::{WorkItemId, WorkItemStore};
 use arc_workspace::WorkItem;
 use eframe::egui;
@@ -16,12 +16,14 @@ pub enum WorkspaceEvent {
     Loaded(Vec<PathBuf>),
     Attached(RepositoryStatus),
     Inspected(RepositoryStatus),
+    ChangedFiles(PathBuf, Result<Vec<ChangedFile>, String>),
     Activity(Box<[u32; 84]>),
 }
 
 enum Request {
     Attach(PathBuf),
     Inspect(PathBuf),
+    Review(PathBuf),
     RecordAssistant(Assistant),
 }
 
@@ -53,6 +55,10 @@ impl Workspace {
         self.send(Request::Inspect(path))
     }
 
+    pub fn review(&self, root: PathBuf) -> Result<(), String> {
+        self.send(Request::Review(root))
+    }
+
     pub fn record_assistant(&self, assistant: Assistant) -> Result<(), String> {
         self.send(Request::RecordAssistant(assistant))
     }
@@ -62,7 +68,7 @@ impl Workspace {
             .try_send(request)
             .map_err(|error| match error {
                 mpsc::TrySendError::Full(_) => {
-                    "Wait for the current repository to open.".to_owned()
+                    "Wait for the current workspace operation to finish.".to_owned()
                 }
                 mpsc::TrySendError::Disconnected(_) => {
                     "The workspace database is unavailable.".to_owned()
@@ -106,6 +112,10 @@ fn run(
             let (path, attach) = match request {
                 Request::Attach(path) => (path, true),
                 Request::Inspect(path) => (path, false),
+                Request::Review(root) => {
+                    let result = git::changed_files(&root).map_err(|error| error.to_string());
+                    return Ok(WorkspaceEvent::ChangedFiles(root, result));
+                }
                 Request::RecordAssistant(provider) => {
                     store
                         .record_assistant_start(today(), provider)

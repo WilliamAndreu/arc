@@ -6,6 +6,7 @@ mod terminal;
 mod workspace;
 
 use arc_workspace::assistant::Assistant;
+use arc_workspace::git::ChangedFile;
 use document::Document;
 use eframe::egui::{self, Color32, RichText, TextEdit};
 use similar::{ChangeTag, TextDiff};
@@ -28,6 +29,8 @@ struct ArcDesktop {
     repository_path: String,
     repositories: Vec<PathBuf>,
     branch_status: Option<String>,
+    show_changed_files: bool,
+    changed_files: Option<Result<Vec<ChangedFile>, String>>,
     terminal_focused: bool,
     launch_assistant: Option<Assistant>,
     model: String,
@@ -56,6 +59,8 @@ impl ArcDesktop {
             repository_path: String::new(),
             repositories: Vec::new(),
             branch_status: None,
+            show_changed_files: false,
+            changed_files: None,
             terminal_focused: false,
             launch_assistant: None,
             model: String::new(),
@@ -83,14 +88,25 @@ impl ArcDesktop {
     }
 
     fn open(&mut self) {
+        let path = self.project.join(Path::new(&self.path));
+        self.open_file(&path, false);
+    }
+
+    fn open_file(&mut self, path: &Path, from_review: bool) {
         if self.document.as_ref().is_some_and(Document::dirty) {
             self.message = Some("Save the current file before opening another one.".to_owned());
             return;
         }
-        match Document::open(&self.project.join(Path::new(&self.path))) {
+        let result = if from_review {
+            Document::open_in_repository(&self.project, path)
+        } else {
+            Document::open(path)
+        };
+        match result {
             Ok(document) => {
                 self.document = Some(document);
                 self.message = None;
+                self.show_home = false;
                 self.update_diff();
             }
             Err(error) => self.message = Some(error.to_string()),
@@ -172,6 +188,11 @@ impl ArcDesktop {
                     }
                 }
                 Ok(WorkspaceEvent::Activity(counts)) => self.activity = Some(*counts),
+                Ok(WorkspaceEvent::ChangedFiles(root, result)) => {
+                    if root == self.project {
+                        self.changed_files = Some(result);
+                    }
+                }
                 Err(message) => self.message = Some(message),
             }
         }
@@ -191,7 +212,69 @@ impl ArcDesktop {
         self.path.clear();
         self.branch_status = None;
         self.message = None;
+        if self.show_changed_files {
+            self.refresh_changed_files();
+        }
         true
+    }
+
+    fn refresh_changed_files(&mut self) {
+        self.changed_files = self.workspace.review(self.project.clone()).err().map(Err);
+    }
+
+    fn show_changed_files(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.strong("Changed files");
+            if ui.button("Refresh").clicked() {
+                self.refresh_changed_files();
+            }
+        });
+        ui.separator();
+
+        let Some(result) = &self.changed_files else {
+            ui.label("Reading Git status…");
+            return;
+        };
+        let files = match result {
+            Ok(files) if files.is_empty() => {
+                ui.label("No local changes");
+                return;
+            }
+            Ok(files) => files,
+            Err(error) => {
+                ui.label(error);
+                return;
+            }
+        };
+
+        let mut selected = None;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for file in files {
+                let path = file.path.to_string_lossy();
+                let deleted = file.worktree_status == b'D'
+                    || (file.index_status == b'D' && file.worktree_status == b' ');
+                let status = match (file.index_status, file.worktree_status) {
+                    _ if deleted => "Deleted",
+                    (b'?', b'?') => "Untracked",
+                    (b' ', _) => "Unstaged",
+                    (_, b' ') => "Staged",
+                    _ => "Index and working tree",
+                };
+                let response = ui
+                    .add_enabled(
+                        !deleted,
+                        egui::Button::new(format!("{status} · {path}")).truncate(),
+                    )
+                    .on_hover_text(path.as_ref())
+                    .on_disabled_hover_text(path.as_ref());
+                if response.clicked() {
+                    selected = Some(file.path.clone());
+                }
+            }
+        });
+        if let Some(path) = selected {
+            self.open_file(&path, true);
+        }
     }
 
     fn show_terminal(&mut self, ui: &mut egui::Ui) {
@@ -396,13 +479,20 @@ impl eframe::App for ArcDesktop {
                 );
                 if ui.button("Open").clicked() {
                     self.open();
-                    if self.document.is_some() {
-                        self.show_home = false;
-                    }
                 }
                 let dirty = self.document.as_ref().is_some_and(Document::dirty);
                 if ui.add_enabled(dirty, egui::Button::new("Save")).clicked() {
                     self.save();
+                }
+                let attached = self.repositories.contains(&self.project);
+                let response = ui
+                    .add_enabled_ui(attached, |ui| {
+                        ui.toggle_value(&mut self.show_changed_files, "Changed files")
+                    })
+                    .inner
+                    .on_disabled_hover_text("Attach a Git repository to review its changes.");
+                if response.changed() && self.show_changed_files {
+                    self.refresh_changed_files();
                 }
             });
             if let Some(message) = &self.message {
@@ -418,6 +508,12 @@ impl eframe::App for ArcDesktop {
             egui::Panel::bottom("terminal-closed").resizable(false)
         };
         terminal_panel.show_inside(ui, |ui| self.show_terminal(ui));
+        if self.show_changed_files {
+            egui::Panel::left("changed-files")
+                .default_size(225.0)
+                .resizable(true)
+                .show_inside(ui, |ui| self.show_changed_files(ui));
+        }
         egui::CentralPanel::default().show_inside(ui, |ui| {
             if self.show_home {
                 home::show(
