@@ -1,5 +1,6 @@
 //! Local inference of repository and work-item links.
 
+mod bitbucket;
 mod github;
 mod gitlab;
 pub mod jira;
