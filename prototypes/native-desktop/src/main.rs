@@ -2,16 +2,18 @@
 
 mod decisions;
 mod document;
+mod find;
 mod home;
 mod project_rules;
 mod terminal;
 mod workspace;
 
 use arc_workspace::assistant::Assistant;
-use arc_workspace::git::ChangedFile;
+use arc_workspace::git::{ChangedFile, RepositoryStatus};
 use decisions::Decisions;
 use document::Document;
 use eframe::egui::{self, Color32, RichText, TextEdit};
+use find::FindInFile;
 use similar::{ChangeTag, TextDiff};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -45,7 +47,7 @@ struct ArcDesktop {
     workspace: Workspace,
     repository_path: String,
     repositories: Vec<PathBuf>,
-    branch_status: Option<String>,
+    repository_status: Option<RepositoryStatus>,
     show_changed_files: bool,
     changed_files: Option<Result<Vec<ChangedFile>, String>>,
     terminal_focused: bool,
@@ -59,6 +61,7 @@ struct ArcDesktop {
     diff: Vec<(ChangeTag, String)>,
     diff_base: DiffBase,
     review_request_id: u64,
+    find: FindInFile,
 }
 
 impl ArcDesktop {
@@ -78,7 +81,7 @@ impl ArcDesktop {
             workspace: Workspace::start(context.clone()),
             repository_path: String::new(),
             repositories: Vec::new(),
-            branch_status: None,
+            repository_status: None,
             show_changed_files: false,
             changed_files: None,
             terminal_focused: false,
@@ -92,6 +95,7 @@ impl ArcDesktop {
             diff: Vec::new(),
             diff_base: DiffBase::Opening,
             review_request_id: 0,
+            find: FindInFile::default(),
         }
     }
 
@@ -211,15 +215,13 @@ impl ArcDesktop {
                     if !self.repositories.contains(&status.root) {
                         self.repositories.push(status.root.clone());
                     }
-                    if self.select_repository(status.root) {
-                        self.branch_status =
-                            Some(status_label(status.branch.as_deref(), status.dirty));
+                    if self.select_repository(status.root.clone()) {
+                        self.repository_status = Some(status);
                     }
                 }
                 Ok(WorkspaceEvent::Inspected(status)) => {
                     if status.root == self.project {
-                        self.branch_status =
-                            Some(status_label(status.branch.as_deref(), status.dirty));
+                        self.repository_status = Some(status);
                     }
                 }
                 Ok(WorkspaceEvent::Activity(counts)) => self.activity = Some(*counts),
@@ -266,7 +268,7 @@ impl ArcDesktop {
         self.diff.clear();
         self.diff_base = DiffBase::Opening;
         self.path.clear();
-        self.branch_status = None;
+        self.repository_status = None;
         self.message = None;
         if self.show_changed_files {
             self.refresh_changed_files();
@@ -478,12 +480,6 @@ impl ArcDesktop {
     }
 }
 
-fn status_label(branch: Option<&str>, dirty: bool) -> String {
-    let branch = branch.unwrap_or("Detached HEAD");
-    let state = if dirty { "Changes" } else { "Clean" };
-    format!("{branch} · {state}")
-}
-
 impl eframe::App for ArcDesktop {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.update_workspace();
@@ -494,6 +490,11 @@ impl eframe::App for ArcDesktop {
             }
         }
         self.handle_window_close(&context);
+        let find_requested = self.view == WorkspaceView::Review
+            && self.document.is_some()
+            && !self.terminal_focused
+            && !self.confirm_close
+            && context.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::F));
         if !self.terminal_focused
             && context.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::S))
         {
@@ -501,7 +502,7 @@ impl eframe::App for ArcDesktop {
         }
         egui::Panel::top("workspace").show_inside(ui, |ui| {
             ui.add_space(5.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.heading("Arc");
                 ui.separator();
                 ui.selectable_value(&mut self.view, WorkspaceView::Home, "Home");
@@ -534,8 +535,15 @@ impl eframe::App for ArcDesktop {
                         self.message = self.workspace.inspect(self.project.clone()).err();
                     }
                 }
-                if let Some(branch) = &self.branch_status {
-                    ui.monospace(branch);
+                if let Some(status) = &self.repository_status {
+                    let branch = status.branch.as_deref().unwrap_or("Detached HEAD");
+                    let state = if status.dirty { "Changes" } else { "Clean" };
+                    ui.monospace(format!("{branch} · {state}"));
+                    if let Some(upstream) = &status.upstream {
+                        ui.label(format!("Upstream {upstream}"));
+                    } else if status.branch.is_some() {
+                        ui.label("No upstream");
+                    }
                 }
             });
             ui.horizontal(|ui| {
@@ -554,6 +562,9 @@ impl eframe::App for ArcDesktop {
                 {
                     let path = self.project.join(self.repository_path.trim());
                     self.message = self.workspace.attach(path).err();
+                }
+                if self.repositories.contains(&self.project) && ui.button("Refresh Git").clicked() {
+                    self.message = self.workspace.inspect(self.project.clone()).err();
                 }
             });
             ui.add_space(4.0);
@@ -628,16 +639,38 @@ impl eframe::App for ArcDesktop {
                     if document.dirty() {
                         panes[0].label("Unsaved changes");
                     }
+                    let found = self
+                        .find
+                        .show(&mut panes[0], &document.text, find_requested);
                     egui::ScrollArea::both()
                         .id_salt("editor")
                         .show(&mut panes[0], |ui| {
-                            changed = ui
-                                .add(
-                                    TextEdit::multiline(&mut document.text)
-                                        .code_editor()
-                                        .desired_width(f32::INFINITY),
+                            let reveal = found
+                                .as_ref()
+                                .filter(|found| found.reveal)
+                                .map(|found| document.text[..found.range.start].chars().count());
+                            let mut layout = |ui: &egui::Ui, text: &dyn egui::TextBuffer, width| {
+                                FindInFile::layout(
+                                    ui,
+                                    text.as_str(),
+                                    width,
+                                    found.as_ref().map(|found| &found.range),
                                 )
-                                .changed();
+                            };
+                            let editor = TextEdit::multiline(&mut document.text)
+                                .code_editor()
+                                .desired_width(f32::INFINITY);
+                            let output = if found.is_some() {
+                                editor.layouter(&mut layout).show(ui)
+                            } else {
+                                editor.show(ui)
+                            };
+                            changed = output.response.changed();
+                            if let Some(index) = reveal {
+                                let cursor = egui::text::CCursor::new(index);
+                                let row = output.galley.pos_from_cursor(cursor);
+                                ui.scroll_to_rect(row.translate(output.galley_pos.to_vec2()), None);
+                            }
                         });
                     match &self.diff_base {
                         DiffBase::Opening => {
