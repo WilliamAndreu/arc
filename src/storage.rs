@@ -5,7 +5,15 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
+const MAX_DECISION_BYTES: usize = 4096;
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct SavedDecision {
+    pub id: i64,
+    pub source: PathBuf,
+    pub text: String,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkItemId(i64);
@@ -27,6 +35,8 @@ pub enum StorageError {
     InvalidRepositoryPath(PathBuf),
     InvalidRecord,
     MissingWorkItem,
+    InvalidDecision,
+    UnattachedDecisionSource,
 }
 
 impl std::fmt::Display for StorageError {
@@ -39,6 +49,10 @@ impl std::fmt::Display for StorageError {
             }
             Self::InvalidRecord => f.write_str("Invalid work item in workspace database"),
             Self::MissingWorkItem => f.write_str("The work item no longer exists"),
+            Self::InvalidDecision => f.write_str("Enter a decision using 1 to 4096 UTF-8 bytes"),
+            Self::UnattachedDecisionSource => f.write_str(
+                "Attach the source repository to this work item before recording a decision",
+            ),
         }
     }
 }
@@ -81,7 +95,7 @@ impl WorkItemStore {
                  );
                  PRAGMA user_version = 1;",
             )?,
-            1 | SCHEMA_VERSION => (),
+            1..=SCHEMA_VERSION => (),
             unexpected => return Err(StorageError::UnsupportedSchema(unexpected)),
         }
         if version < 2 {
@@ -89,6 +103,18 @@ impl WorkItemStore {
                 "CREATE TABLE assistant_activity (day INTEGER NOT NULL, provider TEXT NOT NULL);
                  CREATE INDEX assistant_activity_day ON assistant_activity(day);
                  PRAGMA user_version = 2;",
+            )?;
+        }
+        if version < 3 {
+            migration.execute_batch(
+                "CREATE TABLE work_item_decisions (
+                     id INTEGER PRIMARY KEY,
+                     work_item_id INTEGER NOT NULL REFERENCES work_items(id) ON DELETE CASCADE,
+                     source TEXT NOT NULL,
+                     body TEXT NOT NULL
+                 );
+                 CREATE INDEX work_item_decisions_item ON work_item_decisions(work_item_id, id);
+                 PRAGMA user_version = 3;",
             )?;
         }
         migration.commit()?;
@@ -190,6 +216,51 @@ impl WorkItemStore {
         )?;
         transaction.commit()?;
         Ok(())
+    }
+
+    /// Record a confirmed decision and snapshot the repository it came from.
+    pub fn record_decision(
+        &mut self,
+        work_item: WorkItemId,
+        source: &Path,
+        text: &str,
+    ) -> Result<(), StorageError> {
+        let text = text.trim();
+        if text.is_empty() || text.len() > MAX_DECISION_BYTES || text.contains('\0') {
+            return Err(StorageError::InvalidDecision);
+        }
+        let source = source
+            .to_str()
+            .ok_or_else(|| StorageError::InvalidRepositoryPath(source.to_path_buf()))?;
+        let inserted = self.database.execute(
+            "INSERT INTO work_item_decisions(work_item_id, source, body)
+             SELECT work_item_id, path, ?3 FROM repositories
+             WHERE work_item_id = ?1 AND path = ?2",
+            params![work_item.value(), source, text],
+        )?;
+        if inserted == 0 {
+            return Err(StorageError::UnattachedDecisionSource);
+        }
+        Ok(())
+    }
+
+    /// Load the newest 100 decisions, ordered from newest to oldest.
+    pub fn recent_decisions(
+        &self,
+        work_item: WorkItemId,
+    ) -> Result<Vec<SavedDecision>, StorageError> {
+        let mut statement = self.database.prepare(
+            "SELECT id, source, body FROM work_item_decisions
+             WHERE work_item_id = ?1 ORDER BY id DESC LIMIT 100",
+        )?;
+        let rows = statement.query_map([work_item.value()], |row| {
+            Ok(SavedDecision {
+                id: row.get(0)?,
+                source: PathBuf::from(row.get::<_, String>(1)?),
+                text: row.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     pub fn recent_assistant_starts(&self, today: i32) -> Result<[u32; 84], StorageError> {
@@ -308,7 +379,11 @@ mod tests {
         let id = original.create(&WorkItem::new("Keep").unwrap()).unwrap();
         original
             .database
-            .execute_batch("DROP TABLE assistant_activity; PRAGMA user_version = 1;")
+            .execute_batch(
+                "DROP TABLE work_item_decisions;
+                 DROP TABLE assistant_activity;
+                 PRAGMA user_version = 1;",
+            )
             .unwrap();
         drop(original);
 
@@ -325,6 +400,53 @@ mod tests {
             .unwrap();
         let counts = store.recent_assistant_starts(86).unwrap();
         assert_eq!(&counts[82..], &[2, 1]);
+    }
+
+    #[test]
+    fn migrates_decisions_and_recovers_sources_across_repositories() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("workspace.db");
+        let backend = folder.path().join("backend");
+        let frontend = folder.path().join("frontend");
+        let mut item = WorkItem::new("One change across both repositories").unwrap();
+        item.attach_repository(&backend).unwrap();
+        item.attach_repository(&frontend).unwrap();
+        let mut original = WorkItemStore::open(&path).unwrap();
+        let id = original.create(&item).unwrap();
+        let other_id = original
+            .create(&WorkItem::new("Other work item").unwrap())
+            .unwrap();
+        original
+            .database
+            .execute_batch("DROP TABLE work_item_decisions; PRAGMA user_version = 2;")
+            .unwrap();
+        drop(original);
+
+        let mut migrated = WorkItemStore::open(&path).unwrap();
+        migrated
+            .record_decision(id, &backend, "Keep the old endpoint")
+            .unwrap();
+        migrated
+            .record_decision(id, &frontend, "Remove the old client")
+            .unwrap();
+        assert!(matches!(
+            migrated.record_decision(other_id, &backend, "Wrong scope"),
+            Err(StorageError::UnattachedDecisionSource)
+        ));
+        assert!(matches!(
+            migrated.record_decision(id, &frontend, " "),
+            Err(StorageError::InvalidDecision)
+        ));
+        drop(migrated);
+
+        let reopened = WorkItemStore::open(&path).unwrap();
+        let decisions = reopened.recent_decisions(id).unwrap();
+        assert_eq!(decisions.len(), 2);
+        assert_eq!(decisions[0].source, frontend);
+        assert_eq!(decisions[0].text, "Remove the old client");
+        assert_eq!(decisions[1].source, backend);
+        assert_eq!(decisions[1].text, "Keep the old endpoint");
+        assert!(reopened.recent_decisions(other_id).unwrap().is_empty());
     }
 
     #[test]
