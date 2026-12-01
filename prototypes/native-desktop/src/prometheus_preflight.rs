@@ -19,6 +19,11 @@ pub struct PrometheusPreflight {
 }
 
 impl PrometheusPreflight {
+    #[cfg(target_os = "linux")]
+    pub fn cancel_for_close(&mut self) -> bool {
+        self.run.cancel_for_close()
+    }
+
     pub fn show(&mut self, ui: &mut egui::Ui, project: Option<&Path>, _commit: Option<&str>) {
         #[cfg(target_os = "linux")]
         self.run.show_status(ui);

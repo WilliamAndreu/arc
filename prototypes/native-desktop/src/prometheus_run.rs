@@ -30,7 +30,7 @@ impl RunControls {
         self.active.is_some()
     }
 
-    pub fn show_status(&mut self, ui: &mut egui::Ui) {
+    fn update(&mut self) {
         if let Some(active) = &self.active {
             self.result = match active.result.try_recv() {
                 Ok(result) => Some(result),
@@ -43,6 +43,21 @@ impl RunControls {
                 self.active = None;
             }
         }
+    }
+
+    pub fn cancel_for_close(&mut self) -> bool {
+        self.update();
+        if let Some(active) = &mut self.active {
+            if let Some(sender) = active.cancel.take() {
+                let _ = sender.send(());
+            }
+            return true;
+        }
+        false
+    }
+
+    pub fn show_status(&mut self, ui: &mut egui::Ui) {
+        self.update();
         if let Some(active) = &mut self.active {
             ui.horizontal_wrapped(|ui| {
                 ui.label(if active.cancel.is_some() {
