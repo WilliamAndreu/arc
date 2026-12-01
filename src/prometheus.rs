@@ -135,6 +135,11 @@ pub fn read_summary(input: impl Read) -> std::io::Result<RunSummary> {
     Ok(summary)
 }
 
+#[cfg(target_os = "linux")]
+mod process;
+#[cfg(target_os = "linux")]
+pub use process::RunProcess;
+
 #[cfg(test)]
 mod tests {
     use super::*;
