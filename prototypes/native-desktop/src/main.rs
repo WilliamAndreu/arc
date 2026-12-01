@@ -7,6 +7,7 @@ mod file_tree;
 mod find;
 mod github_review;
 mod home;
+mod jira_issue;
 mod project_rules;
 mod smoke;
 mod syntax;
@@ -25,6 +26,7 @@ use eframe::egui::{self, Color32, RichText, TextEdit};
 use file_tree::FileTree;
 use find::FindInFile;
 use github_review::GitHubReview;
+use jira_issue::JiraIssue;
 use similar::{ChangeTag, TextDiff};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -43,6 +45,7 @@ enum WorkspaceView {
     Decisions,
     Verification,
     GitHub,
+    Jira,
 }
 
 enum DiffBase {
@@ -95,6 +98,7 @@ struct ArcDesktop {
     decisions: Decisions,
     verification: VerificationView,
     github_review: GitHubReview,
+    jira_issue: JiraIssue,
     activity: Option<[u32; 84]>,
     verification_attention: Option<Result<Vec<SavedVerification>, String>>,
     calendar_selection: usize,
@@ -135,6 +139,7 @@ impl ArcDesktop {
             decisions: Decisions::default(),
             verification: VerificationView::default(),
             github_review: GitHubReview::default(),
+            jira_issue: JiraIssue::default(),
             activity: None,
             verification_attention: None,
             calendar_selection: 83,
@@ -297,6 +302,7 @@ impl ArcDesktop {
                     }
                 }
                 Ok(WorkspaceEvent::Activity(counts)) => self.activity = Some(*counts),
+                Ok(WorkspaceEvent::JiraLink(result)) => self.jira_issue.link_updated(result),
                 Ok(WorkspaceEvent::VerificationAttention(checks)) => {
                     self.verification_attention = Some(checks);
                 }
@@ -719,6 +725,7 @@ impl eframe::App for ArcDesktop {
                         self.verification.refresh(&self.project, &self.workspace);
                     }
                     ui.selectable_value(&mut self.view, WorkspaceView::GitHub, "GitHub");
+                    ui.selectable_value(&mut self.view, WorkspaceView::Jira, "Jira");
                     let mut selected = None;
                     egui::ComboBox::from_id_salt("repositories")
                         .selected_text(
@@ -849,7 +856,13 @@ impl eframe::App for ArcDesktop {
         egui::CentralPanel::default()
             .frame(theme::content())
             .show_inside(ui, |ui| {
-                if self.view == WorkspaceView::GitHub {
+                if self.view == WorkspaceView::Jira {
+                    let branch = self
+                        .repository_status
+                        .as_ref()
+                        .and_then(|status| status.branch.as_deref());
+                    self.jira_issue.show(ui, branch, &self.workspace);
+                } else if self.view == WorkspaceView::GitHub {
                     let root = self
                         .repositories
                         .contains(&self.project)
@@ -869,6 +882,11 @@ impl eframe::App for ArcDesktop {
                         .then_some(self.project.as_path());
                     self.decisions.show(ui, source, &self.workspace);
                 } else if self.view == WorkspaceView::Home {
+                    if let Some(key) = self.jira_issue.linked_key() {
+                        if ui.button(format!("Linked Jira issue · {key}")).clicked() {
+                            self.view = WorkspaceView::Jira;
+                        }
+                    }
                     let target = home::show(
                         ui,
                         &self.repositories,

@@ -2,6 +2,7 @@ use crate::file_tree::FileTree;
 use crate::verification::VerificationSnapshot;
 use arc_workspace::assistant::Assistant;
 use arc_workspace::git::{self, ChangedFile, RepositoryStatus};
+use arc_workspace::integrations::jira::IssueTarget;
 use arc_workspace::storage::{SavedDecision, SavedVerification, WorkItemId, WorkItemStore};
 use arc_workspace::WorkItem;
 use eframe::egui;
@@ -22,6 +23,7 @@ pub enum WorkspaceEvent {
     FileTree(PathBuf, Result<FileTree, String>),
     Activity(Box<[u32; 84]>),
     VerificationAttention(Result<Vec<SavedVerification>, String>),
+    JiraLink(Result<Option<IssueTarget>, String>),
     Decisions(Result<Vec<SavedDecision>, String>),
     DecisionSaved(Result<(), String>),
     ReviewBase(u64, Result<ReviewBase, String>),
@@ -51,6 +53,7 @@ enum Request {
     },
     RecordAssistant(Assistant),
     LoadVerificationAttention,
+    SetJiraLink(Option<IssueTarget>),
     LoadDecisions,
     RecordDecision(PathBuf, String),
 }
@@ -126,6 +129,10 @@ impl Workspace {
         self.send(Request::LoadVerificationAttention)
     }
 
+    pub fn set_jira_link(&self, target: Option<IssueTarget>) -> Result<(), String> {
+        self.send(Request::SetJiraLink(target))
+    }
+
     pub fn load_decisions(&self) -> Result<(), String> {
         self.send(Request::LoadDecisions)
     }
@@ -186,9 +193,21 @@ fn run(
     if !notify(Ok(verification_attention(&store, id))) {
         return Ok(());
     }
+    if !notify(Ok(WorkspaceEvent::JiraLink(
+        store.jira_link(id).map_err(|error| error.to_string()),
+    ))) {
+        return Ok(());
+    }
     for request in requests {
         let result = (|| {
             let (path, attach) = match request {
+                Request::SetJiraLink(target) => {
+                    let result = store
+                        .set_jira_link(id, target.as_ref())
+                        .map(|()| target)
+                        .map_err(|error| error.to_string());
+                    return Ok(WorkspaceEvent::JiraLink(result));
+                }
                 Request::LoadVerificationAttention => {
                     return Ok(verification_attention(&store, id))
                 }

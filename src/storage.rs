@@ -1,5 +1,6 @@
 //! Local SQLite persistence for work items.
 
+mod jira;
 mod verification;
 
 pub use verification::SavedVerification;
@@ -9,7 +10,7 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 const MAX_DECISION_BYTES: usize = 4096;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -133,6 +134,9 @@ impl WorkItemStore {
         }
         if version < 4 {
             verification::migrate(&migration)?;
+        }
+        if version < 5 {
+            jira::migrate(&migration)?;
         }
         migration.commit()?;
         Ok(Self { database })
@@ -397,7 +401,8 @@ mod tests {
         original
             .database
             .execute_batch(
-                "DROP TABLE verification_results;
+                "DROP TABLE work_item_jira;
+                 DROP TABLE verification_results;
                  DROP TABLE work_item_decisions;
                  DROP TABLE assistant_activity;
                  PRAGMA user_version = 1;",
@@ -437,7 +442,8 @@ mod tests {
         original
             .database
             .execute_batch(
-                "DROP TABLE verification_results;
+                "DROP TABLE work_item_jira;
+                 DROP TABLE verification_results;
                  DROP TABLE work_item_decisions;
                  PRAGMA user_version = 2;",
             )
