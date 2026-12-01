@@ -1,3 +1,4 @@
+use arc_workspace::git::RepositoryStatus;
 use arc_workspace::prometheus::{
     read_summary, ReviewSummary, RunStatus, RunSummary, SkillHash, TaskStatus, TaskSummary, Verdict,
 };
@@ -17,7 +18,8 @@ pub struct PrometheusReport {
 }
 
 impl PrometheusReport {
-    pub fn show(&mut self, ui: &mut egui::Ui) {
+    pub fn show(&mut self, ui: &mut egui::Ui, project: Option<&RepositoryStatus>) -> bool {
+        let mut open_project_changes = false;
         if let Some(receiver) = &self.pending {
             match receiver.try_recv() {
                 Ok(result) => {
@@ -70,6 +72,13 @@ impl PrometheusReport {
                             ui.horizontal_wrapped(|ui| {
                                 ui.label("Base commit");
                                 ui.monospace(&report.base_commit);
+                            });
+                            ui.horizontal_wrapped(|ui| {
+                                let (message, matches) = project_base(project, &report.base_commit);
+                                ui.label(message);
+                                if matches && ui.button("Review local changes").clicked() {
+                                    open_project_changes = true;
+                                }
                             });
                             ui.label(match &report.verification {
                                 Some(verification) if verification.passed => "Verification passed",
@@ -124,6 +133,7 @@ impl PrometheusReport {
                 }
             }
         }
+        open_project_changes
     }
 
     fn open(&mut self, context: &egui::Context) {
@@ -227,4 +237,43 @@ fn read_report(path: &Path) -> ReportResult {
     }
     let file = File::open(path).map_err(|error| format!("Could not open the report. {error}"))?;
     read_summary(file).map_err(|error| format!("Could not read the Prometheus report. {error}"))
+}
+
+fn project_base(project: Option<&RepositoryStatus>, base: &str) -> (&'static str, bool) {
+    match project {
+        None => (
+            "Select a project and refresh Git to compare its commit.",
+            false,
+        ),
+        Some(project) => match project.head.as_deref() {
+            Some(head) if head.eq_ignore_ascii_case(base) => {
+                ("Project HEAD matches the report base.", true)
+            }
+            Some(_) => ("Project HEAD differs from the report base.", false),
+            None => ("The selected project has no HEAD commit.", false),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offers_local_review_only_for_matching_project_head() {
+        let mut project = RepositoryStatus {
+            root: "project".into(),
+            head: None,
+            branch: Some("main".to_owned()),
+            upstream: None,
+            dirty: true,
+        };
+        let report_base = "ab".repeat(20);
+        assert!(!project_base(None, &report_base).1);
+        assert!(!project_base(Some(&project), &report_base).1);
+        project.head = Some("cd".repeat(20));
+        assert!(!project_base(Some(&project), &report_base).1);
+        project.head = Some(report_base.to_uppercase());
+        assert!(project_base(Some(&project), &report_base).1);
+    }
 }
