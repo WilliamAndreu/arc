@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 
 const MAX_GIT_OUTPUT: u64 = 1024 * 1024;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RepositoryStatus {
     pub root: PathBuf,
     pub head: Option<String>,
@@ -122,7 +122,7 @@ pub fn file_at_revision(root: &Path, revision: &str, path: &Path) -> io::Result<
     git_bytes(root, &["--no-replace-objects", "cat-file", "blob", object]).map(Some)
 }
 
-fn is_object_id(value: &[u8]) -> bool {
+pub(crate) fn is_object_id(value: &[u8]) -> bool {
     matches!(value.len(), 40 | 64) && value.iter().all(u8::is_ascii_hexdigit)
 }
 

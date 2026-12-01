@@ -1,4 +1,5 @@
 use crate::file_tree::FileTree;
+use crate::verification::VerificationSnapshot;
 use arc_workspace::assistant::Assistant;
 use arc_workspace::git::{self, ChangedFile, RepositoryStatus};
 use arc_workspace::storage::{SavedDecision, WorkItemId, WorkItemStore};
@@ -24,6 +25,8 @@ pub enum WorkspaceEvent {
     DecisionSaved(Result<(), String>),
     ReviewBase(u64, Result<ReviewBase, String>),
     DiskVersion(u64, Result<String, String>),
+    VerificationLoaded(PathBuf, Result<VerificationSnapshot, String>),
+    VerificationRecorded(PathBuf, Result<VerificationSnapshot, String>),
 }
 
 pub struct ReviewBase {
@@ -38,6 +41,13 @@ enum Request {
     Browse(PathBuf),
     ReviewBase(u64, PathBuf, PathBuf),
     CompareDisk(u64, PathBuf),
+    LoadVerification(PathBuf),
+    RecordVerification {
+        project: PathBuf,
+        commit: String,
+        summary: String,
+        passed: bool,
+    },
     RecordAssistant(Assistant),
     LoadDecisions,
     RecordDecision(PathBuf, String),
@@ -85,6 +95,25 @@ impl Workspace {
 
     pub fn compare_disk(&self, id: u64, path: PathBuf) -> Result<(), String> {
         self.send(Request::CompareDisk(id, path))
+    }
+
+    pub fn load_verification(&self, project: PathBuf) -> Result<(), String> {
+        self.send(Request::LoadVerification(project))
+    }
+
+    pub fn record_verification(
+        &self,
+        project: PathBuf,
+        commit: String,
+        summary: String,
+        passed: bool,
+    ) -> Result<(), String> {
+        self.send(Request::RecordVerification {
+            project,
+            commit,
+            summary,
+            passed,
+        })
     }
 
     pub fn record_assistant(&self, assistant: Assistant) -> Result<(), String> {
@@ -181,6 +210,33 @@ fn run(
                         crate::document::compare_disk(&path).map_err(|error| error.to_string());
                     return Ok(WorkspaceEvent::DiskVersion(id, result));
                 }
+                Request::LoadVerification(project) => {
+                    let result = read_verification(&store, id, &project);
+                    return Ok(WorkspaceEvent::VerificationLoaded(project, result));
+                }
+                Request::RecordVerification {
+                    project,
+                    commit,
+                    summary,
+                    passed,
+                } => {
+                    let result = (|| {
+                        let status = git::inspect(&project).map_err(|error| error.to_string())?;
+                        if status.head.as_deref() != Some(&commit) {
+                            return Err(
+                                "The commit changed. Refresh and verify the current revision."
+                                    .to_owned(),
+                            );
+                        }
+                        let latest = Some(
+                            store
+                                .record_verification(id, &status, &summary, passed)
+                                .map_err(|error| error.to_string())?,
+                        );
+                        Ok(VerificationSnapshot { status, latest })
+                    })();
+                    return Ok(WorkspaceEvent::VerificationRecorded(project, result));
+                }
                 Request::RecordAssistant(provider) => {
                     store
                         .record_assistant_start(today(), provider)
@@ -206,6 +262,18 @@ fn run(
         }
     }
     Ok(())
+}
+
+fn read_verification(
+    store: &WorkItemStore,
+    id: WorkItemId,
+    root: &Path,
+) -> Result<VerificationSnapshot, String> {
+    let status = git::inspect(root).map_err(|error| error.to_string())?;
+    let latest = store
+        .latest_verification(id, &status.root)
+        .map_err(|error| error.to_string())?;
+    Ok(VerificationSnapshot { status, latest })
 }
 
 fn read_review_base(root: &Path, path: &Path) -> std::io::Result<ReviewBase> {
