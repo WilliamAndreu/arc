@@ -2,6 +2,7 @@
 
 mod decisions;
 mod document;
+mod file_tree;
 mod find;
 mod home;
 mod project_rules;
@@ -13,6 +14,7 @@ use arc_workspace::git::{ChangedFile, RepositoryStatus};
 use decisions::Decisions;
 use document::Document;
 use eframe::egui::{self, Color32, RichText, TextEdit};
+use file_tree::FileTree;
 use find::FindInFile;
 use similar::{ChangeTag, TextDiff};
 use std::collections::HashMap;
@@ -37,6 +39,19 @@ enum DiffBase {
     Unavailable(String),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FilePanel {
+    Browse,
+    Changes,
+}
+
+#[derive(Clone, Copy)]
+enum OpenSource {
+    Manual,
+    Browse,
+    Review,
+}
+
 enum DiskComparison {
     Loading(u64),
     Ready(String),
@@ -54,8 +69,9 @@ struct ArcDesktop {
     repository_path: String,
     repositories: Vec<PathBuf>,
     repository_status: Option<RepositoryStatus>,
-    show_changed_files: bool,
+    file_panel: Option<FilePanel>,
     changed_files: Option<Result<Vec<ChangedFile>, String>>,
+    file_tree: Option<Result<FileTree, String>>,
     terminal_focused: bool,
     launch_assistant: Option<Assistant>,
     model: String,
@@ -90,8 +106,9 @@ impl ArcDesktop {
             repository_path: String::new(),
             repositories: Vec::new(),
             repository_status: None,
-            show_changed_files: false,
+            file_panel: None,
             changed_files: None,
+            file_tree: None,
             terminal_focused: false,
             launch_assistant: None,
             model: String::new(),
@@ -130,18 +147,19 @@ impl ArcDesktop {
 
     fn open(&mut self) {
         let path = self.project.join(Path::new(&self.path));
-        self.open_file(&path, false);
+        self.open_file(&path, OpenSource::Manual);
     }
 
-    fn open_file(&mut self, path: &Path, from_review: bool) {
+    fn open_file(&mut self, path: &Path, source: OpenSource) {
         if self.document.as_ref().is_some_and(Document::dirty) {
             self.message = Some("Save the current file before opening another one.".to_owned());
             return;
         }
-        let result = if from_review {
-            Document::open_in_repository(&self.project, path)
-        } else {
-            Document::open(path)
+        let result = match source {
+            OpenSource::Manual => Document::open(path),
+            OpenSource::Browse | OpenSource::Review => {
+                Document::open_in_repository(&self.project, path)
+            }
         };
         match result {
             Ok(document) => {
@@ -150,7 +168,7 @@ impl ArcDesktop {
                 self.view = WorkspaceView::Review;
                 self.diff_base = DiffBase::Opening;
                 self.disk_comparison = None;
-                if from_review {
+                if matches!(source, OpenSource::Review) {
                     self.review_request_id += 1;
                     self.diff_base = match self.workspace.review_base(
                         self.review_request_id,
@@ -265,6 +283,11 @@ impl ArcDesktop {
                         self.changed_files = Some(result);
                     }
                 }
+                Ok(WorkspaceEvent::FileTree(root, result)) => {
+                    if root == self.project {
+                        self.file_tree = Some(result);
+                    }
+                }
                 Ok(WorkspaceEvent::ReviewBase(id, result))
                     if id == self.review_request_id
                         && matches!(self.diff_base, DiffBase::Loading) =>
@@ -312,21 +335,58 @@ impl ArcDesktop {
         self.path.clear();
         self.repository_status = None;
         self.message = None;
-        if self.show_changed_files {
-            self.refresh_changed_files();
+        if let Some(panel) = self.file_panel {
+            self.refresh_file_panel(panel);
         }
         true
     }
 
-    fn refresh_changed_files(&mut self) {
-        self.changed_files = self.workspace.review(self.project.clone()).err().map(Err);
+    fn refresh_file_panel(&mut self, panel: FilePanel) {
+        let root = self.project.clone();
+        match panel {
+            FilePanel::Browse => self.file_tree = self.workspace.browse(root).err().map(Err),
+            FilePanel::Changes => self.changed_files = self.workspace.review(root).err().map(Err),
+        }
+    }
+
+    fn toggle_file_panel(&mut self, panel: FilePanel) {
+        if self.file_panel == Some(panel) {
+            self.file_panel = None;
+        } else {
+            self.file_panel = Some(panel);
+            self.refresh_file_panel(panel);
+        }
+    }
+
+    fn show_file_tree(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.strong("Repository files");
+            if ui.button("Refresh").clicked() {
+                self.refresh_file_panel(FilePanel::Browse);
+            }
+        });
+        ui.separator();
+
+        match &self.file_tree {
+            None => {
+                ui.label("Reading repository files…");
+            }
+            Some(Err(error)) => {
+                ui.label(error);
+            }
+            Some(Ok(tree)) => {
+                if let Some(path) = tree.show(ui) {
+                    self.open_file(&path, OpenSource::Browse);
+                }
+            }
+        }
     }
 
     fn show_changed_files(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.strong("Changed files");
             if ui.button("Refresh").clicked() {
-                self.refresh_changed_files();
+                self.refresh_file_panel(FilePanel::Changes);
             }
         });
         ui.separator();
@@ -373,7 +433,7 @@ impl ArcDesktop {
             }
         });
         if let Some(path) = selected {
-            self.open_file(&path, true);
+            self.open_file(&path, OpenSource::Review);
         }
     }
 
@@ -625,15 +685,21 @@ impl eframe::App for ArcDesktop {
                     self.save();
                 }
                 let attached = self.repositories.contains(&self.project);
-                let response = ui
-                    .add_enabled_ui(attached, |ui| {
-                        ui.toggle_value(&mut self.show_changed_files, "Changed files")
-                    })
-                    .inner
-                    .on_disabled_hover_text("Attach a Git repository to review its changes.");
-                if response.changed() && self.show_changed_files {
-                    self.refresh_changed_files();
-                }
+                ui.add_enabled_ui(attached, |ui| {
+                    for (panel, label) in [
+                        (FilePanel::Browse, "Files"),
+                        (FilePanel::Changes, "Changed files"),
+                    ] {
+                        if ui
+                            .selectable_label(self.file_panel == Some(panel), label)
+                            .clicked()
+                        {
+                            self.toggle_file_panel(panel);
+                        }
+                    }
+                })
+                .response
+                .on_disabled_hover_text("Attach a Git repository to view its files.");
             });
             if let Some(message) = &self.message {
                 ui.colored_label(Color32::from_rgb(247, 170, 141), message);
@@ -648,11 +714,14 @@ impl eframe::App for ArcDesktop {
             egui::Panel::bottom("terminal-closed").resizable(false)
         };
         terminal_panel.show_inside(ui, |ui| self.show_terminal(ui));
-        if self.show_changed_files {
-            egui::Panel::left("changed-files")
+        if let Some(panel) = self.file_panel {
+            egui::Panel::left("repository-files")
                 .default_size(225.0)
                 .resizable(true)
-                .show_inside(ui, |ui| self.show_changed_files(ui));
+                .show_inside(ui, |ui| match panel {
+                    FilePanel::Browse => self.show_file_tree(ui),
+                    FilePanel::Changes => self.show_changed_files(ui),
+                });
         }
         egui::CentralPanel::default().show_inside(ui, |ui| {
             if self.view == WorkspaceView::Decisions {

@@ -36,16 +36,39 @@ pub fn changed_files(root: &Path) -> io::Result<Vec<ChangedFile>> {
             "-z",
         ],
     )?;
+    parse_nul_records(&output, parse_changed_file)
+}
+
+/// List the paths in the index and unignored paths in the working tree.
+pub fn repository_files(root: &Path) -> io::Result<Vec<PathBuf>> {
+    let output = git_bytes(
+        root,
+        &[
+            "ls-files",
+            "--full-name",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "-z",
+        ],
+    )?;
+    let mut paths = parse_nul_records(&output, parse_repository_path)?;
+    paths.sort_unstable();
+    paths.dedup();
+    Ok(paths)
+}
+
+fn parse_nul_records<T>(
+    output: &[u8],
+    parse: impl FnMut(&[u8]) -> io::Result<T>,
+) -> io::Result<Vec<T>> {
     if output.is_empty() {
         return Ok(Vec::new());
     }
-    let records = output.strip_suffix(&[0]).ok_or_else(|| {
-        io::Error::new(io::ErrorKind::InvalidData, "Unterminated Git status output")
-    })?;
-    records
-        .split(|byte| *byte == 0)
-        .map(parse_changed_file)
-        .collect()
+    let records = output
+        .strip_suffix(&[0])
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Unterminated Git output"))?;
+    records.split(|byte| *byte == 0).map(parse).collect()
 }
 
 /// Read a regular file at a resolved commit. A path absent at the commit has no base.
@@ -117,6 +140,14 @@ fn parse_changed_file(record: &[u8]) -> io::Result<ChangedFile> {
             "Invalid Git status record",
         ));
     };
+    Ok(ChangedFile {
+        path: parse_repository_path(path)?,
+        index_status: *index_status,
+        worktree_status: *worktree_status,
+    })
+}
+
+fn parse_repository_path(path: &[u8]) -> io::Result<PathBuf> {
     #[cfg(unix)]
     let path = {
         use std::os::unix::ffi::OsStrExt;
@@ -130,14 +161,10 @@ fn parse_changed_file(record: &[u8]) -> io::Result<ChangedFile> {
     if !is_repository_path(&path) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Invalid Git status path",
+            "Invalid Git repository path",
         ));
     }
-    Ok(ChangedFile {
-        path,
-        index_status: *index_status,
-        worktree_status: *worktree_status,
-    })
+    Ok(path)
 }
 
 /// Resolve the repository root and inspect its working tree without updating the index.
@@ -222,6 +249,30 @@ fn parse_status(root: PathBuf, output: &str) -> RepositoryStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lists_tracked_and_unignored_paths_for_the_file_tree() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        git(root, &["init"]).unwrap();
+        assert!(repository_files(root).unwrap().is_empty());
+
+        std::fs::write(root.join(".gitignore"), "*.log\n").unwrap();
+        std::fs::write(root.join("tracked file.txt"), "tracked").unwrap();
+        git(root, &["add", "--", "tracked file.txt"]).unwrap();
+        std::fs::create_dir(root.join("nested")).unwrap();
+        std::fs::write(root.join("nested/untracked.txt"), "new").unwrap();
+        std::fs::write(root.join("nested/omit.log"), "ignored").unwrap();
+
+        assert_eq!(
+            repository_files(root).unwrap(),
+            [
+                PathBuf::from(".gitignore"),
+                PathBuf::from("nested").join("untracked.txt"),
+                PathBuf::from("tracked file.txt"),
+            ],
+        );
+    }
 
     #[test]
     fn reads_literal_paths_at_the_requested_revision() {
