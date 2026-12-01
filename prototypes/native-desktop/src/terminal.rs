@@ -36,10 +36,11 @@ impl Terminal {
         assistant: arc_workspace::assistant::Assistant,
         directory: &Path,
         model: Option<&str>,
+        mode: arc_workspace::assistant::SessionMode<'_>,
         context: egui::Context,
     ) -> Result<Self, String> {
         let launch = assistant
-            .launch(directory, model)
+            .launch_session(directory, model, mode)
             .map_err(|error| error.to_string())?;
         let mut command = CommandBuilder::new(launch.get_program());
         command.args(launch.get_args());

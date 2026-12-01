@@ -13,7 +13,7 @@ mod theme;
 mod verification;
 mod workspace;
 
-use arc_workspace::assistant::Assistant;
+use arc_workspace::assistant::{Assistant, SessionMode};
 use arc_workspace::git::{ChangedFile, RepositoryStatus};
 use arc_workspace::storage::SavedVerification;
 use assistant_status::AssistantStatus;
@@ -83,6 +83,8 @@ struct ArcDesktop {
     file_tree: Option<Result<FileTree, String>>,
     terminal_focused: bool,
     launch_assistant: Option<Assistant>,
+    resume_assistant: bool,
+    resume_session: String,
     assistant_status: AssistantStatus,
     model: String,
     view: WorkspaceView,
@@ -120,6 +122,8 @@ impl ArcDesktop {
             file_tree: None,
             terminal_focused: false,
             launch_assistant: None,
+            resume_assistant: false,
+            resume_session: String::new(),
             assistant_status: AssistantStatus::default(),
             model: String::new(),
             view: WorkspaceView::Home,
@@ -523,11 +527,30 @@ impl ArcDesktop {
                         .hint_text("Provider default")
                         .desired_width(155.0),
                 );
+                ui.checkbox(&mut self.resume_assistant, "Resume");
+                if self.resume_assistant {
+                    ui.add(
+                        TextEdit::singleline(&mut self.resume_session)
+                            .hint_text("Session ID or name")
+                            .desired_width(145.0),
+                    )
+                    .on_hover_text("Leave blank to open the provider's session picker.");
+                }
             }
             if ui
                 .add_enabled(
                     self.terminals.len() < MAX_OPEN_TERMINALS,
-                    egui::Button::new("Start session"),
+                    egui::Button::new(
+                        if self.resume_assistant && self.launch_assistant.is_some() {
+                            if self.resume_session.trim().is_empty() {
+                                "Open picker"
+                            } else {
+                                "Resume session"
+                            }
+                        } else {
+                            "Start session"
+                        },
+                    ),
                 )
                 .on_disabled_hover_text("Stop a session in another repository to open one here.")
                 .clicked()
@@ -538,12 +561,22 @@ impl ArcDesktop {
                 let result = match self.launch_assistant {
                     None => Terminal::start(&self.project, context),
                     Some(assistant) => {
-                        Terminal::start_agent(assistant, &self.project, model, context)
+                        let name = self.resume_session.trim();
+                        let mode = if !self.resume_assistant {
+                            SessionMode::New
+                        } else if name.is_empty() {
+                            SessionMode::ResumePicker
+                        } else {
+                            SessionMode::Resume(name)
+                        };
+                        Terminal::start_agent(assistant, &self.project, model, mode, context)
                     }
                 };
                 match result {
                     Ok(terminal) => {
                         self.terminals.insert(self.project.clone(), terminal);
+                        self.resume_assistant = false;
+                        self.resume_session.clear();
                         self.message = self
                             .launch_assistant
                             .and_then(|assistant| self.workspace.record_assistant(assistant).err());
