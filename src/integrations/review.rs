@@ -56,7 +56,7 @@ impl ReviewTarget {
             .clone()
             .ok_or_else(|| io::Error::other("Check out a branch to look up its remote review"))?;
         let reference = format!("refs/heads/{branch}");
-        let upstream = git::git(
+        let upstream = git::git_at_root(
             &status.root,
             &[
                 "for-each-ref",
@@ -77,7 +77,7 @@ impl ReviewTarget {
                 .ok_or_else(|| io::Error::other("The branch upstream is not a remote branch"))?;
             (remote, branch.to_owned())
         };
-        let address = git::git(&status.root, &["remote", "get-url", "--", remote])
+        let address = git::git_at_root(&status.root, &["remote", "get-url", "--", remote])
             .map_err(|_| io::Error::other("Could not read the branch's Git remote"))?;
         Self::from_remote(address.trim_end_matches(['\r', '\n']), branch).ok_or_else(|| {
             io::Error::other(

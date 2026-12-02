@@ -96,6 +96,8 @@ struct ArcDesktop {
     workspace: Workspace,
     repository_path: String,
     repositories: Vec<PathBuf>,
+    approved_repositories: std::collections::HashSet<PathBuf>,
+    trust_candidate: Option<(PathBuf, bool)>,
     repository_status: Option<RepositoryStatus>,
     file_panel: Option<FilePanel>,
     changed_files: Option<Result<Vec<ChangedFile>, String>>,
@@ -143,6 +145,8 @@ impl ArcDesktop {
             workspace: Workspace::start(context.clone(), data_directory),
             repository_path: String::new(),
             repositories: Vec::new(),
+            approved_repositories: std::collections::HashSet::new(),
+            trust_candidate: None,
             repository_status: None,
             file_panel: None,
             changed_files: None,
@@ -321,11 +325,12 @@ impl ArcDesktop {
                         .cloned()
                         .unwrap_or_else(|| self.project.clone());
                     self.repositories = repositories;
-                    if !self.repositories.is_empty() {
-                        self.message = self.workspace.inspect(self.project.clone()).err();
-                    }
+                }
+                Ok(WorkspaceEvent::TrustCandidate { root, attach }) => {
+                    self.trust_candidate = Some((root, attach));
                 }
                 Ok(WorkspaceEvent::Attached(status)) => {
+                    self.approved_repositories.insert(status.root.clone());
                     if !self.repositories.contains(&status.root) {
                         self.repositories.push(status.root.clone());
                     }
@@ -334,8 +339,17 @@ impl ArcDesktop {
                     }
                 }
                 Ok(WorkspaceEvent::Inspected(status)) => {
+                    let newly_approved = self.approved_repositories.insert(status.root.clone());
                     if status.root == self.project {
                         self.repository_status = Some(status);
+                        if newly_approved {
+                            if let Some(panel) = self.file_panel {
+                                self.refresh_file_panel(panel);
+                            }
+                            if self.view == WorkspaceView::Verification {
+                                self.verification.refresh(&self.project, &self.workspace);
+                            }
+                        }
                     }
                 }
                 Ok(WorkspaceEvent::Activity(counts)) => self.activity = Some(*counts),
@@ -420,10 +434,37 @@ impl ArcDesktop {
         self.path.clear();
         self.repository_status = None;
         self.message = None;
-        if let Some(panel) = self.file_panel {
-            self.refresh_file_panel(panel);
+        self.file_tree = None;
+        self.changed_files = None;
+        if self.approved_repositories.contains(&self.project) {
+            if let Some(panel) = self.file_panel {
+                self.refresh_file_panel(panel);
+            }
         }
         true
+    }
+
+    fn show_repository_trust(&mut self, context: &egui::Context) {
+        let Some((root, attach)) = self.trust_candidate.as_ref() else {
+            return;
+        };
+        let modal = egui::Modal::new(egui::Id::new("repository-trust")).show(context, |ui| {
+            ui.heading("Trust this repository?");
+            ui.label(root.display().to_string());
+            ui.label("Git may run configured helpers when inspecting this repository. Approval lasts until Arc closes.");
+            ui.horizontal(|ui| {
+                if ui.button("Cancel").clicked() {
+                    return Some(false);
+                }
+                ui.button("Trust and inspect").clicked().then_some(true)
+            }).inner
+        });
+        if modal.inner == Some(true) {
+            self.message = self.workspace.approve(root.clone(), *attach).err();
+        }
+        if modal.inner.is_some() || modal.should_close() {
+            self.trust_candidate = None;
+        }
     }
 
     fn refresh_file_panel(&mut self, panel: FilePanel) {
@@ -844,7 +885,7 @@ impl eframe::App for ArcDesktop {
                             "Verification",
                         )
                         .changed()
-                        && self.repositories.contains(&self.project)
+                        && self.approved_repositories.contains(&self.project)
                     {
                         self.verification.refresh(&self.project, &self.workspace);
                     }
@@ -882,7 +923,9 @@ impl eframe::App for ArcDesktop {
                             node.set_label("Project repository");
                         });
                     if let Some(repository) = selected {
-                        if self.select_repository(repository) {
+                        if self.select_repository(repository)
+                            && self.approved_repositories.contains(&self.project)
+                        {
                             self.message = self.workspace.inspect(self.project.clone()).err();
                         }
                     }
@@ -919,10 +962,14 @@ impl eframe::App for ArcDesktop {
                         let path = self.project.join(self.repository_path.trim());
                         self.message = self.workspace.attach(path).err();
                     }
-                    if self.repositories.contains(&self.project)
-                        && ui.button("Refresh Git").clicked()
+                    if self.approved_repositories.contains(&self.project) {
+                        if ui.button("Refresh Git").clicked() {
+                            self.message = self.workspace.inspect(self.project.clone()).err();
+                        }
+                    } else if self.repositories.contains(&self.project)
+                        && ui.button("Trust repository").clicked()
                     {
-                        self.message = self.workspace.inspect(self.project.clone()).err();
+                        self.message = self.workspace.request_trust(self.project.clone()).err();
                     }
                 });
                 ui.add_space(4.0);
@@ -941,8 +988,8 @@ impl eframe::App for ArcDesktop {
                     if ui.add_enabled(dirty, egui::Button::new("Save")).clicked() {
                         self.save();
                     }
-                    let attached = self.repositories.contains(&self.project);
-                    ui.add_enabled_ui(attached, |ui| {
+                    let trusted = self.approved_repositories.contains(&self.project);
+                    ui.add_enabled_ui(trusted, |ui| {
                         for (panel, label) in [
                             (FilePanel::Browse, "Files"),
                             (FilePanel::Changes, "Changed files"),
@@ -956,7 +1003,9 @@ impl eframe::App for ArcDesktop {
                         }
                     })
                     .response
-                    .on_disabled_hover_text("Attach a Git repository to view its files.");
+                    .on_disabled_hover_text(
+                        "Trust an attached repository to browse its Git files.",
+                    );
                 });
                 if let Some(message) = &self.message {
                     ui.colored_label(Color32::from_rgb(247, 170, 141), message);
@@ -978,7 +1027,10 @@ impl eframe::App for ArcDesktop {
         terminal_panel
             .frame(theme::chrome())
             .show_inside(ui, |ui| self.show_terminal(ui));
-        if let Some(panel) = self.file_panel {
+        if let Some(panel) = self
+            .file_panel
+            .filter(|_| self.approved_repositories.contains(&self.project))
+        {
             let max_width = (ui.available_width() * 0.29).clamp(170.0, 360.0);
             egui::Panel::left("repository-files")
                 .frame(theme::chrome())
@@ -1005,7 +1057,7 @@ impl eframe::App for ArcDesktop {
                     ui.separator();
                     if self.show_prometheus_preflight {
                         let project = self
-                            .repositories
+                            .approved_repositories
                             .contains(&self.project)
                             .then_some(self.project.as_path());
                         let commit = self
@@ -1041,14 +1093,14 @@ impl eframe::App for ArcDesktop {
                     self.jira_issue.show(ui, branch, &self.workspace);
                 } else if self.view == WorkspaceView::RemoteReview {
                     let root = self
-                        .repositories
+                        .approved_repositories
                         .contains(&self.project)
                         .then_some(self.project.as_path());
                     self.remote_review
                         .show(ui, root, self.repository_status.as_ref());
                 } else if self.view == WorkspaceView::Verification {
                     let source = self
-                        .repositories
+                        .approved_repositories
                         .contains(&self.project)
                         .then_some(self.project.as_path());
                     let unsaved = self.document.as_ref().is_some_and(Document::dirty);
@@ -1256,6 +1308,9 @@ impl eframe::App for ArcDesktop {
                 }
             });
         self.assistant_status.show(&context, &self.project);
+        if !self.confirm_close {
+            self.show_repository_trust(&context);
+        }
         self.show_detached_terminal(&context);
     }
 }

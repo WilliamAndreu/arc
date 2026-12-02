@@ -54,7 +54,7 @@ impl PrometheusPreflight {
 
         ui.heading("Validate specification");
         let Some(project) = project else {
-            ui.label("Attach a Git repository to validate a specification for it.");
+            ui.label("Trust a Git repository to validate a specification for it.");
             return None;
         };
         let validating = self.pending.is_some();

@@ -26,7 +26,7 @@ pub struct ChangedFile {
 /// Read staged, unstaged, and untracked paths relative to a repository root.
 /// A rename is represented by its removed and added paths.
 pub fn changed_files(root: &Path) -> io::Result<Vec<ChangedFile>> {
-    let output = git_bytes(
+    let output = git_bytes_at_root(
         root,
         &[
             "status",
@@ -41,7 +41,7 @@ pub fn changed_files(root: &Path) -> io::Result<Vec<ChangedFile>> {
 
 /// List the paths in the index and unignored paths in the working tree.
 pub fn repository_files(root: &Path) -> io::Result<Vec<PathBuf>> {
-    let output = git_bytes(
+    let output = git_bytes_at_root(
         root,
         &[
             "ls-files",
@@ -86,7 +86,7 @@ pub fn file_at_revision(root: &Path, revision: &str, path: &Path) -> io::Result<
         }
         git_path.push(component.as_os_str());
     }
-    let listing = git_bytes(
+    let listing = git_bytes_at_root(
         root,
         &[
             OsStr::new("--no-replace-objects"),
@@ -119,7 +119,7 @@ pub fn file_at_revision(root: &Path, revision: &str, path: &Path) -> io::Result<
         ));
     }
     let object = std::str::from_utf8(object).expect("Git object ID is ASCII hex");
-    git_bytes(root, &["--no-replace-objects", "cat-file", "blob", object]).map(Some)
+    git_bytes_at_root(root, &["--no-replace-objects", "cat-file", "blob", object]).map(Some)
 }
 
 pub(crate) fn is_object_id(value: &[u8]) -> bool {
@@ -169,6 +169,24 @@ fn parse_repository_path(path: &[u8]) -> io::Result<PathBuf> {
 
 /// Resolve the repository root and inspect its working tree without updating the index.
 pub fn inspect(directory: &Path) -> io::Result<RepositoryStatus> {
+    inspect_root(repository_root(directory)?)
+}
+
+/// Inspect only the approved root, including for a linked worktree.
+pub fn inspect_exact(directory: &Path) -> io::Result<RepositoryStatus> {
+    inspect_root(check_repository_root(directory)?)
+}
+
+/// Reject Git's fallback to an ancestor or configured alternate worktree.
+fn check_repository_root(directory: &Path) -> io::Result<PathBuf> {
+    let root = repository_root(directory)?;
+    if root.canonicalize()? != directory.canonicalize()? {
+        return Err(io::Error::other("Git resolved a different repository root"));
+    }
+    Ok(root)
+}
+
+fn repository_root(directory: &Path) -> io::Result<PathBuf> {
     let root = git(directory, &["rev-parse", "--show-toplevel"])?;
     let root = PathBuf::from(root.trim_end_matches(['\r', '\n']));
     if !root.is_absolute() {
@@ -176,13 +194,30 @@ pub fn inspect(directory: &Path) -> io::Result<RepositoryStatus> {
             "Git did not return an absolute repository root",
         ));
     }
-    let status = git(&root, &["status", "--porcelain=v2", "--branch", "-z"])?;
+    Ok(root)
+}
+
+fn inspect_root(root: PathBuf) -> io::Result<RepositoryStatus> {
+    let status = git_at_root(&root, &["status", "--porcelain=v2", "--branch", "-z"])?;
     Ok(parse_status(root, &status))
 }
 
 pub(crate) fn git(directory: &Path, arguments: &[&str]) -> io::Result<String> {
     String::from_utf8(git_bytes(directory, arguments)?)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+pub(crate) fn git_at_root(root: &Path, arguments: &[&str]) -> io::Result<String> {
+    String::from_utf8(git_bytes_at_root(root, arguments)?)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+fn git_bytes_at_root(root: &Path, arguments: &[impl AsRef<OsStr>]) -> io::Result<Vec<u8>> {
+    let arguments: Vec<_> = [OsStr::new("--git-dir=.git"), OsStr::new("--work-tree=.")]
+        .into_iter()
+        .chain(arguments.iter().map(AsRef::as_ref))
+        .collect();
+    git_bytes(root, &arguments)
 }
 
 fn git_bytes(directory: &Path, arguments: &[impl AsRef<OsStr>]) -> io::Result<Vec<u8>> {
@@ -369,5 +404,41 @@ mod tests {
         );
         assert_eq!(status.upstream.as_deref(), Some("origin/topic"));
         assert!(status.dirty);
+    }
+
+    #[test]
+    fn exact_inspection_accepts_linked_worktrees_and_rejects_ancestor_fallback() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("repo");
+        std::fs::create_dir(&root).unwrap();
+        git(&root, &["init", "--template="]).unwrap();
+        git(
+            &root,
+            &[
+                "-c",
+                "user.name=Arc",
+                "-c",
+                "user.email=arc@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "Fixture",
+            ],
+        )
+        .unwrap();
+        let linked = temporary.path().join("linked");
+        git(
+            &root,
+            &["worktree", "add", "--detach", linked.to_str().unwrap()],
+        )
+        .unwrap();
+        assert!(linked.join(".git").is_file());
+        assert!(inspect_exact(&linked).unwrap().head.is_some());
+        let nested = root.join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        assert!(inspect_exact(&nested).is_err());
+        assert!(changed_files(&nested).is_err());
     }
 }
