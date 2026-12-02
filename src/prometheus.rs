@@ -101,6 +101,26 @@ pub enum TaskStatus {
 #[derive(Debug, PartialEq, Eq, Deserialize)]
 pub struct Verification {
     pub passed: bool,
+    pub cases: Option<Vec<VerificationCase>>,
+}
+
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+pub struct VerificationCase {
+    pub case: usize,
+    pub passed: bool,
+}
+
+impl Verification {
+    fn has_consistent_cases(&self) -> bool {
+        self.cases.as_ref().is_none_or(|cases| {
+            (1..=20).contains(&cases.len())
+                && cases
+                    .iter()
+                    .enumerate()
+                    .all(|(index, case)| case.case == index + 1)
+                && self.passed == cases.iter().all(|case| case.passed)
+        })
+    }
 }
 
 /// Reads metadata only. Proposed file edits remain outside the summary.
@@ -138,6 +158,16 @@ pub fn read_summary(input: impl Read) -> std::io::Result<RunSummary> {
             "Verified runs require passing evidence",
         ));
     }
+    if summary
+        .verification
+        .as_ref()
+        .is_some_and(|verification| !verification.has_consistent_cases())
+    {
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            "Inconsistent Prometheus verification cases",
+        ));
+    }
     Ok(summary)
 }
 
@@ -161,7 +191,13 @@ mod tests {
         let summary = read_summary(&report[..]).unwrap();
         assert_eq!(summary.status, RunStatus::Verified);
         assert_eq!(summary.tasks["one"].status, TaskStatus::Reviewed);
-        assert_eq!(summary.verification, Some(Verification { passed: true }));
+        assert_eq!(
+            summary.verification,
+            Some(Verification {
+                passed: true,
+                cases: None
+            })
+        );
     }
 
     #[test]
@@ -190,6 +226,29 @@ mod tests {
 
         let mut malformed = payload;
         malformed["design"]["skill_sha256"] = serde_json::json!("short");
+        assert!(read_summary(malformed.to_string().as_bytes()).is_err());
+    }
+
+    #[test]
+    fn reads_acceptance_case_results_and_rejects_an_inconsistent_summary() {
+        let payload = serde_json::json!({
+            "base_commit": "0".repeat(40),
+            "status": "blocked",
+            "tasks": {},
+            "verification": {"passed": false, "cases": [
+                {"case": 1, "passed": true}, {"case": 2, "passed": false}
+            ]}
+        });
+        let report = read_summary(payload.to_string().as_bytes()).unwrap();
+        assert_eq!(
+            report.verification.unwrap().cases.unwrap()[1],
+            VerificationCase {
+                case: 2,
+                passed: false
+            }
+        );
+        let mut malformed = payload;
+        malformed["verification"]["passed"] = serde_json::json!(true);
         assert!(read_summary(malformed.to_string().as_bytes()).is_err());
     }
 
