@@ -12,6 +12,12 @@ pub struct Decisions {
 }
 
 impl Decisions {
+    pub(crate) fn items(&self) -> Option<Result<&[SavedDecision], &str>> {
+        self.items
+            .as_ref()
+            .map(|items| items.as_deref().map_err(String::as_str))
+    }
+
     pub fn loaded(&mut self, items: Result<Vec<SavedDecision>, String>) {
         self.items = Some(items);
     }
@@ -75,14 +81,14 @@ impl Decisions {
                 }
             });
             ui.separator();
-            match &self.items {
+            match self.items() {
                 None => {
                     ui.label("Loading decisions…");
                 }
                 Some(Err(error)) => {
                     ui.label(error);
                 }
-                Some(Ok(items)) if items.is_empty() => {
+                Some(Ok([])) => {
                     ui.label("No decisions recorded.");
                 }
                 Some(Ok(items)) => {

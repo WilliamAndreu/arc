@@ -1,4 +1,4 @@
-use crate::{ArcDesktop, DiffBase, OpenSource, Terminal};
+use crate::{ArcDesktop, DiffBase, OpenSource, Terminal, WorkspaceView};
 use eframe::{egui, App, Frame, NativeOptions};
 use similar::ChangeTag;
 use std::cell::RefCell;
@@ -11,6 +11,7 @@ const BASELINE: &str = "packaged workspace baseline";
 const WORKING_COPY: &str = "packaged workspace working copy";
 const UPDATED: &str = "packaged workspace saved\n";
 const TERMINAL_OUTPUT: &str = "ARC_PACKAGED_TERMINAL_READY";
+const DECISION: &str = "Keep the workspace fixture format across repositories.";
 
 #[derive(Clone, Copy)]
 pub enum Mode {
@@ -26,11 +27,17 @@ pub fn launch(
     let repository = marker
         .parent()
         .ok_or("The smoke marker needs a directory")?
-        .join("workspace");
-    if std::env::current_dir()?.canonicalize()? != repository.canonicalize()? {
+        .join("workspace")
+        .canonicalize()?;
+    if std::env::current_dir()?.canonicalize()? != repository {
         return Err("The smoke command must run in its temporary workspace fixture".into());
     }
     let result = Rc::new(RefCell::new(None));
+    let companion = if cfg!(target_os = "linux") {
+        Some(repository.with_file_name("companion").canonicalize()?)
+    } else {
+        None
+    };
     let app_result = Rc::clone(&result);
     let data_directory = marker.with_extension("data");
     eframe::run_native(
@@ -40,6 +47,7 @@ pub fn launch(
             Ok(Box::new(LaunchCheck {
                 app: ArcDesktop::new(&creation.egui_ctx, Some(data_directory)),
                 repository,
+                companion,
                 stage: match mode {
                     Mode::Launch => Stage::Home,
                     Mode::Recover => Stage::Recover,
@@ -68,13 +76,17 @@ enum Stage {
     Verify,
     TerminalOutput(Instant),
     TerminalExit(Instant),
+    RecordDecision,
+    AttachCompanion,
     Recover,
+    CompanionDecision,
     Finished,
 }
 
 struct LaunchCheck {
     app: ArcDesktop,
     repository: PathBuf,
+    companion: Option<PathBuf>,
     stage: Stage,
     result: Rc<RefCell<Option<Result<(), String>>>>,
 }
@@ -123,22 +135,36 @@ impl LaunchCheck {
                 }
             }
             Stage::Recover if self.app.activity.is_some() => {
-                let [restored] = self.app.repositories.as_slice() else {
-                    return Err("The previously attached repository was not restored".to_owned());
-                };
+                let restored = self
+                    .app
+                    .repositories
+                    .iter()
+                    .map(|root| root.canonicalize())
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|error| error.to_string())?;
+                if !restored
+                    .iter()
+                    .eq(std::iter::once(&self.repository).chain(self.companion.iter()))
+                {
+                    return Err("The previously attached repositories were not restored".to_owned());
+                }
                 if let Some(status) = &self.app.repository_status {
-                    let actual = restored.canonicalize().map_err(|error| error.to_string())?;
-                    let expected = self
-                        .repository
-                        .canonicalize()
-                        .map_err(|error| error.to_string())?;
-                    if actual != expected || &status.root != restored || !status.dirty {
+                    if self.app.repositories.first() != Some(&status.root) || !status.dirty {
                         return Err(
                             "The restored Git status does not show the fixture edit".to_owned()
                         );
                     }
                     self.verify_saved_edit()?;
-                    self.finish(context, Ok(()));
+                    if let Some(companion) = &self.companion {
+                        if !self.app.select_repository(companion.clone()) {
+                            return Err("The restored companion repository could not be selected"
+                                .to_owned());
+                        }
+                        self.app.workspace.inspect(companion.clone())?;
+                        self.load_companion_decision();
+                    } else {
+                        self.finish(context, Ok(()));
+                    }
                 }
             }
             Stage::Verify => {
@@ -184,14 +210,53 @@ impl LaunchCheck {
                             "The fixture shell returned an unexpected status. {status}"
                         ));
                     }
-                    self.finish(context, Ok(()));
+                    self.app
+                        .workspace
+                        .record_decision(self.repository.clone(), DECISION.to_owned())?;
+                    self.stage = Stage::RecordDecision;
                 } else if Instant::now() >= deadline {
                     return Err("The fixture shell did not exit after receiving input".to_owned());
                 }
             }
+            Stage::RecordDecision if self.decision_visible()? => {
+                let companion = self.companion.as_ref().ok_or("Missing companion fixture")?;
+                self.app.workspace.attach(companion.clone())?;
+                self.stage = Stage::AttachCompanion;
+            }
+            Stage::AttachCompanion if self.companion_inspected() => {
+                self.load_companion_decision();
+            }
+            Stage::CompanionDecision if self.decision_visible()? && self.companion_inspected() => {
+                self.finish(context, Ok(()));
+            }
             _ => {}
         }
         Ok(())
+    }
+
+    fn load_companion_decision(&mut self) {
+        self.app.view = WorkspaceView::Decisions;
+        self.app.decisions.refresh(&self.app.workspace);
+        self.stage = Stage::CompanionDecision;
+    }
+
+    fn decision_visible(&self) -> Result<bool, String> {
+        let Some(items) = self.app.decisions.items() else {
+            return Ok(false);
+        };
+        let items = items?;
+        if matches!(items, [decision] if decision.source == self.repository && decision.text == DECISION)
+        {
+            Ok(true)
+        } else {
+            Err("The work item did not return the decision with its original repository".to_owned())
+        }
+    }
+
+    fn companion_inspected(&self) -> bool {
+        self.app.repository_status.as_ref().is_some_and(|status| {
+            Some(&status.root) == self.companion.as_ref() && status.root == self.app.project
+        })
     }
 
     fn terminal(&self) -> Result<&Terminal, String> {
