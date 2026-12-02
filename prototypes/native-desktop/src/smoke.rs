@@ -1,4 +1,4 @@
-use crate::{ArcDesktop, DiffBase, OpenSource, Terminal, WorkspaceView};
+use crate::{terminal_viewport, ArcDesktop, DiffBase, OpenSource, Terminal, WorkspaceView};
 use eframe::{egui, App, Frame, NativeOptions};
 use similar::ChangeTag;
 use std::cell::RefCell;
@@ -11,6 +11,7 @@ const BASELINE: &str = "packaged workspace baseline";
 const WORKING_COPY: &str = "packaged workspace working copy";
 const UPDATED: &str = "packaged workspace saved\n";
 const TERMINAL_OUTPUT: &str = "ARC_PACKAGED_TERMINAL_READY";
+const RETURNED_OUTPUT: &str = "ARC_PACKAGED_TERMINAL_RETURNED";
 const DECISION: &str = "Keep the workspace fixture format across repositories.";
 
 #[derive(Clone, Copy)]
@@ -75,6 +76,9 @@ enum Stage {
     Review,
     Verify,
     TerminalOutput(Instant),
+    DetachedTerminal(u32, Instant),
+    ReturnedTerminal(u32, Instant),
+    ReturnedOutput(u32, Instant),
     TerminalExit(Instant),
     RecordDecision,
     AttachCompanion,
@@ -188,19 +192,60 @@ impl LaunchCheck {
             }
             Stage::TerminalOutput(deadline) => {
                 let terminal = self.terminal()?;
-                if terminal
-                    .screen()
-                    .lines()
-                    .any(|line| line.trim() == TERMINAL_OUTPUT)
-                {
-                    terminal.send(b"exit 7\r".to_vec())?;
-                    self.stage = Stage::TerminalExit(Instant::now() + Duration::from_secs(8));
+                if shows_output(terminal, TERMINAL_OUTPUT) {
+                    let pid = terminal
+                        .process_id()
+                        .ok_or("The fixture shell has no PID")?;
+                    self.app.detached_terminal = Some(self.repository.clone());
+                    self.stage =
+                        Stage::DetachedTerminal(pid, Instant::now() + Duration::from_secs(8));
+                    context.request_repaint();
                 } else if let Some(status) = terminal.exit_status() {
                     return Err(format!(
                         "The fixture shell exited before returning output. {status}"
                     ));
                 } else if Instant::now() >= deadline {
                     return Err("The fixture shell did not return the expected output".to_owned());
+                }
+            }
+            Stage::DetachedTerminal(pid, deadline) => {
+                self.running_terminal(pid)?;
+                let viewport = terminal_viewport(&self.repository);
+                let native_window = context.input(|input| {
+                    input
+                        .raw
+                        .viewports
+                        .get(&viewport)
+                        .is_some_and(|info| info.native_pixels_per_point.is_some())
+                });
+                if native_window {
+                    context.send_viewport_cmd_to(viewport, egui::ViewportCommand::Close);
+                    self.stage =
+                        Stage::ReturnedTerminal(pid, Instant::now() + Duration::from_secs(8));
+                } else if Instant::now() >= deadline {
+                    return Err("The detached terminal did not open a native window".to_owned());
+                }
+            }
+            Stage::ReturnedTerminal(pid, deadline) => {
+                let terminal = self.running_terminal(pid)?;
+                let viewport = terminal_viewport(&self.repository);
+                if self.app.detached_terminal.is_none()
+                    && !context.input(|input| input.raw.viewports.contains_key(&viewport))
+                {
+                    terminal.send(format!("printf '\\n%s\\n' {RETURNED_OUTPUT}\r").into_bytes())?;
+                    self.stage =
+                        Stage::ReturnedOutput(pid, Instant::now() + Duration::from_secs(8));
+                } else if Instant::now() >= deadline {
+                    return Err("The terminal window did not close and return to Arc".to_owned());
+                }
+            }
+            Stage::ReturnedOutput(pid, deadline) => {
+                let terminal = self.running_terminal(pid)?;
+                if shows_output(terminal, RETURNED_OUTPUT) {
+                    terminal.send(b"exit 7\r".to_vec())?;
+                    self.stage = Stage::TerminalExit(Instant::now() + Duration::from_secs(8));
+                } else if Instant::now() >= deadline {
+                    return Err("The returned shell did not respond to input".to_owned());
                 }
             }
             Stage::TerminalExit(deadline) => {
@@ -266,6 +311,16 @@ impl LaunchCheck {
             .ok_or_else(|| "The fixture shell session disappeared".to_owned())
     }
 
+    fn running_terminal(&self, pid: u32) -> Result<&Terminal, String> {
+        let terminal = self.terminal()?;
+        if terminal.process_id() != Some(pid) || terminal.exit_status().is_some() {
+            return Err(
+                "Detaching or returning the terminal interrupted its original shell".to_owned(),
+            );
+        }
+        Ok(terminal)
+    }
+
     fn verify_saved_edit(&self) -> Result<(), String> {
         let text = std::fs::read_to_string(self.repository.join(FIXTURE))
             .map_err(|error| error.to_string())?;
@@ -280,6 +335,13 @@ impl LaunchCheck {
         *self.result.borrow_mut() = Some(result);
         context.send_viewport_cmd(egui::ViewportCommand::Close);
     }
+}
+
+fn shows_output(terminal: &Terminal, expected: &str) -> bool {
+    terminal
+        .screen()
+        .lines()
+        .any(|line| line.trim() == expected)
 }
 
 impl App for LaunchCheck {

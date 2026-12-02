@@ -206,7 +206,10 @@ def main():
                 create_workspace_fixture(temporary, "companion")
             run_workspace_check(executable, repository, marker, "--smoke-launch", "Arc workspace verified")
             run_workspace_check(executable, repository, marker, "--smoke-recover", "Arc workspace recovered")
-            linux_checks = ", terminal round trip, and two-repository decision recovery" if sys.platform == "linux" else ""
+            linux_checks = (
+                ", terminal detach and return, and two-repository decision recovery"
+                if sys.platform == "linux" else ""
+            )
             print(f"Verified the packaged workspace launch, Git review, saved edit, and restart{linux_checks} in {package}")
     print(f"Verified package payload in {package}")
 
