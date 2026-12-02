@@ -49,7 +49,7 @@ impl RemoteReview {
         match std::thread::Builder::new()
             .name("remote-review".to_owned())
             .spawn(move || {
-                let result = arc_workspace::git::inspect(&requested.root)
+                let result = arc_workspace::git::inspect_exact(&requested.root)
                     .and_then(|status| {
                         if !requested.matches(&status) {
                             return Err(std::io::Error::other(
@@ -100,7 +100,7 @@ impl RemoteReview {
         }
         ui.heading("Remote review");
         let Some(root) = root else {
-            ui.label("Attach a local Git repository to look up its review.");
+            ui.label("Trust a local Git repository to look up its review.");
             return;
         };
         let Some(status) = status.filter(|status| status.root == root) else {

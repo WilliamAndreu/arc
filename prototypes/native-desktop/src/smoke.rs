@@ -83,6 +83,10 @@ enum Stage {
     RecordDecision,
     AttachCompanion,
     Recover,
+    RecoverTrust,
+    RecoverApproval,
+    RecoverStatus,
+    RecoverCompanionApproval,
     CompanionDecision,
     Finished,
 }
@@ -108,6 +112,9 @@ impl LaunchCheck {
             Stage::Attach if self.app.repository_status.is_some() => {
                 self.app.open_file(Path::new(FIXTURE), OpenSource::Review);
                 self.stage = Stage::Review;
+            }
+            Stage::Attach => {
+                self.confirm_repository(self.repository.clone(), true)?;
             }
             Stage::Review if matches!(self.app.diff_base, DiffBase::Revision(_)) => {
                 let expected_removal =
@@ -139,6 +146,9 @@ impl LaunchCheck {
                 }
             }
             Stage::Recover if self.app.activity.is_some() => {
+                if self.app.repository_status.is_some() {
+                    return Err("Workspace recovery inspected Git before approval".to_owned());
+                }
                 let restored = self
                     .app
                     .repositories
@@ -152,6 +162,25 @@ impl LaunchCheck {
                 {
                     return Err("The previously attached repositories were not restored".to_owned());
                 }
+                if self.companion.is_some() {
+                    self.app.decisions.refresh(&self.app.workspace);
+                }
+                self.stage = Stage::RecoverTrust;
+                context.request_repaint();
+            }
+            Stage::RecoverTrust if self.companion.is_none() || self.decision_visible()? => {
+                if self.app.repository_status.is_some() {
+                    return Err("Workspace recovery inspected Git before approval".to_owned());
+                }
+                self.app.workspace.request_trust(self.repository.clone())?;
+                self.stage = Stage::RecoverApproval;
+            }
+            Stage::RecoverApproval => {
+                if self.confirm_repository(self.repository.clone(), false)? {
+                    self.stage = Stage::RecoverStatus;
+                }
+            }
+            Stage::RecoverStatus => {
                 if let Some(status) = &self.app.repository_status {
                     if self.app.repositories.first() != Some(&status.root) || !status.dirty {
                         return Err(
@@ -164,11 +193,17 @@ impl LaunchCheck {
                             return Err("The restored companion repository could not be selected"
                                 .to_owned());
                         }
-                        self.app.workspace.inspect(companion.clone())?;
-                        self.load_companion_decision();
+                        self.app.workspace.request_trust(companion.clone())?;
+                        self.stage = Stage::RecoverCompanionApproval;
                     } else {
                         self.finish(context, Ok(()));
                     }
+                }
+            }
+            Stage::RecoverCompanionApproval => {
+                let companion = self.companion.clone().ok_or("Missing companion fixture")?;
+                if self.confirm_repository(companion, false)? {
+                    self.load_companion_decision();
                 }
             }
             Stage::Verify => {
@@ -271,12 +306,31 @@ impl LaunchCheck {
             Stage::AttachCompanion if self.companion_inspected() => {
                 self.load_companion_decision();
             }
+            Stage::AttachCompanion => {
+                let companion = self.companion.clone().ok_or("Missing companion fixture")?;
+                self.confirm_repository(companion, true)?;
+            }
             Stage::CompanionDecision if self.decision_visible()? && self.companion_inspected() => {
                 self.finish(context, Ok(()));
             }
             _ => {}
         }
         Ok(())
+    }
+
+    fn confirm_repository(
+        &mut self,
+        expected: PathBuf,
+        expect_attach: bool,
+    ) -> Result<bool, String> {
+        let Some((root, attach)) = self.app.trust_candidate.take() else {
+            return Ok(false);
+        };
+        if attach != expect_attach || root != expected {
+            return Err("Arc requested approval of the wrong repository".to_owned());
+        }
+        self.app.workspace.approve(root, attach)?;
+        Ok(true)
     }
 
     fn load_companion_decision(&mut self) {

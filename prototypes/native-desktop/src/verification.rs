@@ -79,7 +79,7 @@ impl VerificationView {
             }
         });
         let Some(project) = project else {
-            ui.label("Attach a Git repository to record a check.");
+            ui.label("Trust a Git repository to record a check.");
             return;
         };
         let snapshot = match &self.snapshot {

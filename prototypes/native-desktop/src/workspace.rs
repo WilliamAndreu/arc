@@ -6,6 +6,7 @@ use arc_workspace::integrations::jira::IssueTarget;
 use arc_workspace::storage::{SavedDecision, SavedVerification, WorkItemId, WorkItemStore};
 use arc_workspace::WorkItem;
 use eframe::egui;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::thread;
@@ -17,6 +18,7 @@ pub struct Workspace {
 
 pub enum WorkspaceEvent {
     Loaded(Vec<PathBuf>),
+    TrustCandidate { root: PathBuf, attach: bool },
     Attached(RepositoryStatus),
     Inspected(RepositoryStatus),
     ChangedFiles(PathBuf, Result<Vec<ChangedFile>, String>),
@@ -38,7 +40,14 @@ pub struct ReviewBase {
 }
 
 enum Request {
-    Attach(PathBuf),
+    Discover {
+        path: PathBuf,
+        attach: bool,
+    },
+    Approve {
+        root: PathBuf,
+        attach: bool,
+    },
     Inspect(PathBuf),
     Review(PathBuf),
     Browse(PathBuf),
@@ -79,11 +88,22 @@ impl Workspace {
     }
 
     pub fn attach(&self, path: PathBuf) -> Result<(), String> {
-        self.send(Request::Attach(path))
+        self.send(Request::Discover { path, attach: true })
+    }
+
+    pub fn request_trust(&self, path: PathBuf) -> Result<(), String> {
+        self.send(Request::Discover {
+            path,
+            attach: false,
+        })
     }
 
     pub fn inspect(&self, path: PathBuf) -> Result<(), String> {
         self.send(Request::Inspect(path))
+    }
+
+    pub fn approve(&self, root: PathBuf, attach: bool) -> Result<(), String> {
+        self.send(Request::Approve { root, attach })
     }
 
     pub fn review(&self, root: PathBuf) -> Result<(), String> {
@@ -198,99 +218,121 @@ fn run(
     ))) {
         return Ok(());
     }
+    let mut trusted = HashSet::new();
     for request in requests {
-        let result = (|| {
-            let (path, attach) = match request {
-                Request::SetJiraLink(target) => {
-                    let result = store
-                        .set_jira_link(id, target.as_ref())
-                        .map(|()| target)
-                        .map_err(|error| error.to_string());
-                    return Ok(WorkspaceEvent::JiraLink(result));
+        let result = (|| match request {
+            Request::SetJiraLink(target) => {
+                let result = store
+                    .set_jira_link(id, target.as_ref())
+                    .map(|()| target)
+                    .map_err(|error| error.to_string());
+                Ok(WorkspaceEvent::JiraLink(result))
+            }
+            Request::LoadVerificationAttention => Ok(verification_attention(&store, id)),
+            Request::Discover { path, attach } => {
+                let root = if attach {
+                    discover_repository(&path)?
+                } else {
+                    path.canonicalize().map_err(|error| error.to_string())?
+                };
+                Ok(WorkspaceEvent::TrustCandidate { root, attach })
+            }
+            Request::Approve { root, attach } => {
+                if root.canonicalize().map_err(|error| error.to_string())? != root {
+                    return Err(
+                        "The repository path changed. Confirm its current location.".to_owned()
+                    );
                 }
-                Request::LoadVerificationAttention => {
-                    return Ok(verification_attention(&store, id))
-                }
-                Request::Attach(path) => (path, true),
-                Request::Inspect(path) => (path, false),
-                Request::Review(root) => {
-                    let result = git::changed_files(&root).map_err(|error| error.to_string());
-                    return Ok(WorkspaceEvent::ChangedFiles(root, result));
-                }
-                Request::Browse(root) => {
-                    let result = git::repository_files(&root)
-                        .map_err(|error| error.to_string())
-                        .and_then(FileTree::from_paths);
-                    return Ok(WorkspaceEvent::FileTree(root, result));
-                }
-                Request::LoadDecisions => {
-                    return Ok(WorkspaceEvent::Decisions(
-                        store
-                            .recent_decisions(id)
-                            .map_err(|error| error.to_string()),
-                    ));
-                }
-                Request::RecordDecision(source, text) => {
-                    return Ok(WorkspaceEvent::DecisionSaved(
-                        store
-                            .record_decision(id, &source, &text)
-                            .map_err(|error| error.to_string()),
-                    ));
-                }
-                Request::ReviewBase(id, root, path) => {
-                    let result = read_review_base(&root, &path).map_err(|error| error.to_string());
-                    return Ok(WorkspaceEvent::ReviewBase(id, result));
-                }
-                Request::CompareDisk(id, path) => {
-                    let result =
-                        crate::document::compare_disk(&path).map_err(|error| error.to_string());
-                    return Ok(WorkspaceEvent::DiskVersion(id, result));
-                }
-                Request::LoadVerification(project) => {
-                    let result = read_verification(&store, id, &project);
-                    return Ok(WorkspaceEvent::VerificationLoaded(project, result));
-                }
-                Request::RecordVerification {
-                    project,
-                    commit,
-                    summary,
-                    passed,
-                } => {
-                    let result = (|| {
-                        let status = git::inspect(&project).map_err(|error| error.to_string())?;
-                        if status.head.as_deref() != Some(&commit) {
-                            return Err(
-                                "The commit changed. Refresh and verify the current revision."
-                                    .to_owned(),
-                            );
-                        }
-                        let latest = Some(
-                            store
-                                .record_verification(id, &status, &summary, passed)
-                                .map_err(|error| error.to_string())?,
-                        );
-                        Ok(VerificationSnapshot { status, latest })
-                    })();
-                    return Ok(WorkspaceEvent::VerificationRecorded(project, result));
-                }
-                Request::RecordAssistant(provider) => {
+                let status = git::inspect_exact(&root).map_err(|error| error.to_string())?;
+                if attach {
                     store
-                        .record_assistant_start(today(), provider)
+                        .attach_repository(id, &status.root)
                         .map_err(|error| error.to_string())?;
-                    return store
-                        .recent_assistant_starts(today())
-                        .map(|counts| WorkspaceEvent::Activity(Box::new(counts)))
-                        .map_err(|error| error.to_string());
                 }
-            };
-            let status = git::inspect(&path).map_err(|error| error.to_string())?;
-            if attach {
+                trusted.insert(root);
+                Ok(if attach {
+                    WorkspaceEvent::Attached(status)
+                } else {
+                    WorkspaceEvent::Inspected(status)
+                })
+            }
+            Request::Inspect(path) => trusted_root(&trusted, &path)
+                .and_then(git::inspect_exact)
+                .map(WorkspaceEvent::Inspected)
+                .map_err(|error| error.to_string()),
+            Request::Review(root) => {
+                let result = trusted_root(&trusted, &root)
+                    .and_then(git::changed_files)
+                    .map_err(|error| error.to_string());
+                Ok(WorkspaceEvent::ChangedFiles(root, result))
+            }
+            Request::Browse(root) => {
+                let result = trusted_root(&trusted, &root)
+                    .and_then(git::repository_files)
+                    .map_err(|error| error.to_string())
+                    .and_then(FileTree::from_paths);
+                Ok(WorkspaceEvent::FileTree(root, result))
+            }
+            Request::LoadDecisions => Ok(WorkspaceEvent::Decisions(
                 store
-                    .attach_repository(id, &status.root)
+                    .recent_decisions(id)
+                    .map_err(|error| error.to_string()),
+            )),
+            Request::RecordDecision(source, text) => Ok(WorkspaceEvent::DecisionSaved(
+                store
+                    .record_decision(id, &source, &text)
+                    .map_err(|error| error.to_string()),
+            )),
+            Request::ReviewBase(id, root, path) => {
+                let result = trusted_root(&trusted, &root)
+                    .and_then(|root| read_review_base(root, &path))
+                    .map_err(|error| error.to_string());
+                Ok(WorkspaceEvent::ReviewBase(id, result))
+            }
+            Request::CompareDisk(id, path) => {
+                let result =
+                    crate::document::compare_disk(&path).map_err(|error| error.to_string());
+                Ok(WorkspaceEvent::DiskVersion(id, result))
+            }
+            Request::LoadVerification(project) => {
+                let result = trusted_root(&trusted, &project)
+                    .map_err(|error| error.to_string())
+                    .and_then(|root| read_verification(&store, id, root));
+                Ok(WorkspaceEvent::VerificationLoaded(project, result))
+            }
+            Request::RecordVerification {
+                project,
+                commit,
+                summary,
+                passed,
+            } => {
+                let result = (|| {
+                    let status = trusted_root(&trusted, &project)
+                        .and_then(git::inspect_exact)
+                        .map_err(|error| error.to_string())?;
+                    if status.head.as_deref() != Some(&commit) {
+                        return Err(
+                            "The commit changed. Refresh and verify the current revision."
+                                .to_owned(),
+                        );
+                    }
+                    let latest = Some(
+                        store
+                            .record_verification(id, &status, &summary, passed)
+                            .map_err(|error| error.to_string())?,
+                    );
+                    Ok(VerificationSnapshot { status, latest })
+                })();
+                Ok(WorkspaceEvent::VerificationRecorded(project, result))
+            }
+            Request::RecordAssistant(provider) => {
+                store
+                    .record_assistant_start(today(), provider)
                     .map_err(|error| error.to_string())?;
-                Ok(WorkspaceEvent::Attached(status))
-            } else {
-                Ok(WorkspaceEvent::Inspected(status))
+                store
+                    .recent_assistant_starts(today())
+                    .map(|counts| WorkspaceEvent::Activity(Box::new(counts)))
+                    .map_err(|error| error.to_string())
             }
         })();
         if !notify(result) {
@@ -298,6 +340,34 @@ fn run(
         }
     }
     Ok(())
+}
+
+pub(crate) fn discover_repository(path: &Path) -> Result<PathBuf, String> {
+    let directory = path.canonicalize().map_err(|error| error.to_string())?;
+    if !directory.is_dir() {
+        return Err("Choose a directory in a Git repository.".to_owned());
+    }
+    directory
+        .ancestors()
+        .find(|path| {
+            path.join(".git")
+                .metadata()
+                .is_ok_and(|metadata| metadata.is_file() || metadata.is_dir())
+        })
+        .map(Path::to_path_buf)
+        .ok_or_else(|| "No Git working tree was found for this directory.".to_owned())
+}
+
+fn trusted_root<'a>(trusted: &'a HashSet<PathBuf>, root: &Path) -> std::io::Result<&'a Path> {
+    trusted
+        .get(&root.canonicalize()?)
+        .map(PathBuf::as_path)
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "Trust this repository before inspecting it with Git.",
+            )
+        })
 }
 
 fn verification_attention(store: &WorkItemStore, id: WorkItemId) -> WorkspaceEvent {
@@ -313,7 +383,7 @@ fn read_verification(
     id: WorkItemId,
     root: &Path,
 ) -> Result<VerificationSnapshot, String> {
-    let status = git::inspect(root).map_err(|error| error.to_string())?;
+    let status = git::inspect_exact(root).map_err(|error| error.to_string())?;
     let latest = store
         .latest_verification(id, &status.root)
         .map_err(|error| error.to_string())?;
@@ -321,7 +391,7 @@ fn read_verification(
 }
 
 fn read_review_base(root: &Path, path: &Path) -> std::io::Result<ReviewBase> {
-    let revision = git::inspect(root)?.head;
+    let revision = git::inspect_exact(root)?.head;
     let bytes = match &revision {
         Some(revision) => git::file_at_revision(root, revision, path)?.unwrap_or_default(),
         None => Vec::new(),
@@ -335,4 +405,85 @@ fn today() -> i32 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
     i32::try_from(now.as_secs() / 86_400).unwrap_or(i32::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+    use std::time::Duration;
+
+    fn receive(workspace: &Workspace) -> Result<WorkspaceEvent, String> {
+        workspace
+            .events
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+    }
+
+    #[test]
+    fn approval_applies_only_to_the_confirmed_repository_in_this_session() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("repo");
+        let other = temporary.path().join("other");
+        let data = temporary.path().join("data");
+        for repository in [&root, &other] {
+            assert!(Command::new("git")
+                .args(["-c", "init.templateDir=", "init", "-q"])
+                .arg(repository)
+                .status()
+                .unwrap()
+                .success());
+        }
+        let nested = root.join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        let root = root.canonicalize().unwrap();
+
+        let workspace = Workspace::start(egui::Context::default(), Some(data.clone()));
+        for _ in 0..4 {
+            receive(&workspace).unwrap();
+        }
+        workspace.attach(nested).unwrap();
+        assert!(
+            matches!(receive(&workspace), Ok(WorkspaceEvent::TrustCandidate { root: path, attach: true }) if path == root)
+        );
+        workspace.inspect(root.clone()).unwrap();
+        assert!(
+            matches!(receive(&workspace), Err(message) if message.contains("Trust this repository"))
+        );
+        workspace.approve(root.clone(), true).unwrap();
+        let Ok(WorkspaceEvent::Attached(status)) = receive(&workspace) else {
+            panic!("The approved repository did not attach");
+        };
+        assert_eq!(status.root.canonicalize().unwrap(), root);
+        workspace.review(other.clone()).unwrap();
+        assert!(
+            matches!(receive(&workspace), Ok(WorkspaceEvent::ChangedFiles(path, Err(message)))
+            if path == other && message.contains("Trust this repository"))
+        );
+        workspace
+            .record_decision(status.root.clone(), "Keep compatibility".to_owned())
+            .unwrap();
+        assert!(matches!(
+            receive(&workspace),
+            Ok(WorkspaceEvent::DecisionSaved(Ok(())))
+        ));
+        drop(workspace);
+
+        let workspace = Workspace::start(egui::Context::default(), Some(data));
+        assert!(
+            matches!(receive(&workspace), Ok(WorkspaceEvent::Loaded(roots)) if roots == [status.root])
+        );
+        for _ in 0..3 {
+            receive(&workspace).unwrap();
+        }
+        workspace.load_decisions().unwrap();
+        assert!(
+            matches!(receive(&workspace), Ok(WorkspaceEvent::Decisions(Ok(items)))
+            if items.len() == 1 && items[0].text == "Keep compatibility")
+        );
+        workspace.inspect(root).unwrap();
+        assert!(
+            matches!(receive(&workspace), Err(message) if message.contains("Trust this repository"))
+        );
+    }
 }

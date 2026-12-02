@@ -20,7 +20,7 @@ impl ProjectSnapshot {
                 "A full Git commit is required",
             ));
         }
-        let source = git::inspect(project)?.root;
+        let source = git::inspect_exact(project)?.root;
         let source = Url::from_directory_path(source).map_err(|_| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
