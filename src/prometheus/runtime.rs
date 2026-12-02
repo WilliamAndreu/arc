@@ -84,17 +84,21 @@ pub(super) fn pinned_file(engine: &Path, name: &str, expected: &str) -> io::Resu
 }
 
 fn check_digest(name: &str, source: &[u8], expected: &str) -> io::Result<()> {
-    let mut actual = String::with_capacity(64);
-    for byte in digest(&SHA256, source).as_ref() {
-        write!(actual, "{byte:02x}").expect("writing to a String cannot fail");
-    }
-    if actual != expected {
+    if sha256(source) != expected {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("Pinned Prometheus file did not match its SHA-256: {name}"),
         ));
     }
     Ok(())
+}
+
+pub(super) fn sha256(source: &[u8]) -> String {
+    let mut actual = String::with_capacity(64);
+    for byte in digest(&SHA256, source).as_ref() {
+        write!(actual, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    actual
 }
 
 #[cfg(test)]

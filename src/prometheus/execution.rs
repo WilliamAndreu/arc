@@ -1,3 +1,4 @@
+use super::runtime::sha256;
 use super::{read_summary, PreparedRun, RunProcess, RunStatus, RunSummary, MAX_REPORT_BYTES};
 use crate::executable;
 use std::io::{self, Read};
@@ -19,11 +20,20 @@ runpy.run_module("prometheus", run_name="__main__")
 pub struct RunExecution {
     process: RunProcess,
     prepared: PreparedRun,
+    acceptance_digest: Option<String>,
 }
 
 impl RunExecution {
     /// Start a candidate run with an explicitly configured provider profile.
     pub fn start(prepared: PreparedRun, codex_profile: &Path) -> io::Result<Self> {
+        Self::start_with_acceptance(prepared, codex_profile, None)
+    }
+
+    pub fn start_with_acceptance(
+        prepared: PreparedRun,
+        codex_profile: &Path,
+        acceptance: Option<&str>,
+    ) -> io::Result<Self> {
         if !codex_profile.is_absolute() {
             return Err(io::Error::other(
                 "Choose an absolute path to the dedicated Codex profile",
@@ -58,6 +68,15 @@ impl RunExecution {
         let path =
             std::env::join_paths([tools.as_path(), Path::new("/usr/bin"), Path::new("/bin")])
                 .map_err(io::Error::other)?;
+        let acceptance_path = if let Some(source) = acceptance {
+            validate_manifest(source)?;
+            symlink(resolve("bwrap")?, tools.join("bwrap"))?;
+            let path = runtime.join("acceptance.json");
+            std::fs::write(&path, source)?;
+            Some(path)
+        } else {
+            None
+        };
         let output = std::fs::File::create(runtime.join("report.json"))?;
         let mut command = Command::new(python);
         command
@@ -76,8 +95,15 @@ impl RunExecution {
             .stdin(Stdio::null())
             .stdout(Stdio::from(output))
             .stderr(Stdio::null());
+        if let Some(path) = acceptance_path {
+            command.arg("--acceptance").arg(path);
+        }
         let process = RunProcess::spawn(&mut command)?;
-        Ok(Self { process, prepared })
+        Ok(Self {
+            process,
+            prepared,
+            acceptance_digest: acceptance.map(|source| sha256(source.as_bytes())),
+        })
     }
 
     /// Return the completed report once the engine exits.
@@ -98,6 +124,7 @@ impl RunExecution {
         let identity: ReportIdentity = serde_json::from_slice(&bytes)?;
         if report.base_commit != self.prepared.project().commit()
             || identity.spec_sha256 != self.prepared.specification().spec_sha256
+            || !matches_acceptance(self.acceptance_digest.as_deref(), &identity, &report)
             || (code == Some(1)) != (report.status == RunStatus::Blocked)
         {
             return Err(io::Error::new(
@@ -117,4 +144,74 @@ impl RunExecution {
 #[derive(serde::Deserialize)]
 struct ReportIdentity {
     spec_sha256: String,
+    acceptance_sha256: Option<String>,
+}
+
+fn matches_acceptance(
+    expected: Option<&str>,
+    identity: &ReportIdentity,
+    report: &RunSummary,
+) -> bool {
+    if report.verification.is_some() {
+        expected.is_some() && identity.acceptance_sha256.as_deref() == expected
+    } else {
+        identity.acceptance_sha256.is_none()
+            && (expected.is_none() || report.status == RunStatus::Blocked)
+    }
+}
+
+fn validate_manifest(source: &str) -> io::Result<()> {
+    use serde_json::Value;
+    let invalid = || {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Choose a valid Prometheus acceptance manifest",
+        )
+    };
+    if source.len() > 256 * 1024 {
+        return Err(invalid());
+    }
+    let value: Value = serde_json::from_str(source).map_err(|_| invalid())?;
+    let fields = value.as_object().ok_or_else(invalid)?;
+    let path = fields.get("path").and_then(Value::as_str);
+    let function = fields.get("function").and_then(Value::as_str);
+    let cases = fields.get("cases").and_then(Value::as_array);
+    if fields.len() != 3
+        || !path.is_some_and(|path| path.ends_with(".py"))
+        || !function.is_some_and(|function| !function.is_empty())
+        || !cases.is_some_and(|cases| {
+            (1..=20).contains(&cases.len())
+                && cases.iter().all(|case| {
+                    case.as_object().is_some_and(|fields| {
+                        fields.len() == 2
+                            && fields.contains_key("expected")
+                            && fields.get("args").is_some_and(Value::is_array)
+                    })
+                })
+        })
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manifest_requires_at_least_one_case_with_arguments_and_expected_value() {
+        let good = r#"{"path":"src/titles.py","function":"normalize_title","cases":[{"args":[" text "],"expected":"text"}]}"#;
+        let empty = r#"{"path":"src/titles.py","function":"normalize_title","cases":[]}"#;
+        let incomplete = r#"{"path":"src/titles.py","function":"normalize_title","cases":[{"args":[" text "]}]}"#;
+        assert!(validate_manifest(good).is_ok());
+        assert_eq!(
+            validate_manifest(empty).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            validate_manifest(incomplete).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
 }

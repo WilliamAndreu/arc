@@ -8,6 +8,7 @@ use std::time::Duration;
 #[derive(Default)]
 pub struct RunControls {
     profile: String,
+    acceptance: String,
     active: Option<ActiveRun>,
     result: Option<Result<Option<RunSummary>, String>>,
 }
@@ -109,14 +110,26 @@ impl RunControls {
                 .desired_width(420.0),
         )
         .labelled_by(label.id);
+        let manifest = ui.label("Acceptance manifest (optional)");
+        ui.add(
+            egui::TextEdit::singleline(&mut self.acceptance)
+                .hint_text("Absolute path to the acceptance JSON file")
+                .desired_width(420.0),
+        )
+        .labelled_by(manifest.id);
         ui.horizontal_wrapped(|ui| {
             ui.label("Commit to run");
             ui.monospace(input.commit);
         });
         let profile = PathBuf::from(self.profile.trim());
+        let acceptance = self.acceptance.trim();
+        let acceptance_path = (!acceptance.is_empty()).then(|| PathBuf::from(acceptance));
         if ui
             .add_enabled(
-                profile.is_absolute(),
+                profile.is_absolute()
+                    && acceptance_path
+                        .as_ref()
+                        .is_none_or(|path| path.is_absolute()),
                 egui::Button::new("Start candidate run"),
             )
             .clicked()
@@ -140,8 +153,16 @@ impl RunControls {
                         if !matches!(cancelled.try_recv(), Err(TryRecvError::Empty)) {
                             return Ok(None);
                         }
-                        let mut running = RunExecution::start(prepared, &profile)
-                            .map_err(|error| error.to_string())?;
+                        let acceptance = acceptance_path
+                            .as_deref()
+                            .map(read_specification)
+                            .transpose()?;
+                        let mut running = RunExecution::start_with_acceptance(
+                            prepared,
+                            &profile,
+                            acceptance.as_deref(),
+                        )
+                        .map_err(|error| error.to_string())?;
                         loop {
                             if !matches!(cancelled.try_recv(), Err(TryRecvError::Empty)) {
                                 running.cancel().map_err(|error| error.to_string())?;
