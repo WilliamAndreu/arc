@@ -6,8 +6,9 @@ use eframe::egui;
 use std::fs::File;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::Arc;
 
-type ReportResult = Result<RunSummary, String>;
+type ReportResult = Result<Arc<RunSummary>, String>;
 
 #[derive(Default)]
 pub struct PrometheusReport {
@@ -18,6 +19,13 @@ pub struct PrometheusReport {
 }
 
 impl PrometheusReport {
+    pub fn show_completed_run(&mut self, report: Arc<RunSummary>) {
+        self.path.clear();
+        self.pending = None;
+        self.selected_task = None;
+        self.result = Some(Ok(report));
+    }
+
     pub fn show(&mut self, ui: &mut egui::Ui, project: Option<&RepositoryStatus>) -> bool {
         let mut open_project_changes = false;
         if let Some(receiver) = &self.pending {
@@ -236,7 +244,9 @@ fn read_report(path: &Path) -> ReportResult {
         return Err("Choose a regular Prometheus report file.".to_owned());
     }
     let file = File::open(path).map_err(|error| format!("Could not open the report. {error}"))?;
-    read_summary(file).map_err(|error| format!("Could not read the Prometheus report. {error}"))
+    read_summary(file)
+        .map(Arc::new)
+        .map_err(|error| format!("Could not read the Prometheus report. {error}"))
 }
 
 fn project_base(project: Option<&RepositoryStatus>, base: &str) -> (&'static str, bool) {
