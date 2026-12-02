@@ -115,6 +115,7 @@ impl Terminal {
             .map_err(|error| error.to_string())?;
         let output = Arc::clone(&terminal.screen);
         let replies = terminal.input.clone();
+        let owner_viewport = context.viewport_id();
         thread::Builder::new()
             .name("terminal-reader".to_owned())
             .spawn(move || {
@@ -130,7 +131,7 @@ impl Terminal {
                     if let Some(report) = report {
                         let _ = replies.try_send(report);
                     }
-                    context.request_repaint();
+                    context.request_repaint_of(owner_viewport);
                 }
             })
             .map_err(|error| error.to_string())?;
