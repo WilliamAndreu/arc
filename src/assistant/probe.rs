@@ -51,6 +51,13 @@ impl Assistant {
             .unwrap_or(SignInStatus::Unknown);
         CliStatus::Detected { version, sign_in }
     }
+
+    pub fn codex_profile_status(project: &Path, profile: &Path) -> io::Result<SignInStatus> {
+        let mut command = Self::codex_profile_login(project, profile)?;
+        command.arg("status");
+        let (exit, output) = run(command)?;
+        Ok(read_sign_in(Self::Codex, exit.code(), &output))
+    }
 }
 
 fn run(mut command: Command) -> io::Result<(ExitStatus, Vec<u8>)> {

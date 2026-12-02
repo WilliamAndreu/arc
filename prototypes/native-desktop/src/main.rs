@@ -9,6 +9,8 @@ mod github_review;
 mod home;
 mod jira_issue;
 mod project_rules;
+#[cfg(target_os = "linux")]
+mod prometheus_login;
 mod prometheus_preflight;
 mod prometheus_report;
 #[cfg(target_os = "linux")]

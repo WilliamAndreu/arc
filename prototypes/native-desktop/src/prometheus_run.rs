@@ -9,6 +9,7 @@ use std::time::Duration;
 #[derive(Default)]
 pub struct RunControls {
     profile: String,
+    login: crate::prometheus_login::CodexLogin,
     acceptance: String,
     active: Option<ActiveRun>,
     result: Option<Result<Option<Arc<RunSummary>>, String>>,
@@ -49,6 +50,9 @@ impl RunControls {
 
     pub fn cancel_for_close(&mut self) -> bool {
         self.update();
+        if self.login.cancel_for_close() {
+            return true;
+        }
         if let Some(active) = &mut self.active {
             if let Some(sender) = active.cancel.take() {
                 let _ = sender.send(());
@@ -108,6 +112,9 @@ impl RunControls {
 
     pub fn show_start(&mut self, ui: &mut egui::Ui, input: RunInputs<'_>) {
         ui.separator();
+        if let Some(profile) = self.login.show(ui, input.project) {
+            self.profile = profile;
+        }
         let label = ui.label("Dedicated Codex profile");
         ui.add(
             egui::TextEdit::singleline(&mut self.profile)
@@ -132,6 +139,7 @@ impl RunControls {
         if ui
             .add_enabled(
                 profile.is_absolute()
+                    && !self.login.busy()
                     && acceptance_path
                         .as_ref()
                         .is_none_or(|path| path.is_absolute()),
