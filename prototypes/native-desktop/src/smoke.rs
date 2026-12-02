@@ -1,14 +1,16 @@
-use crate::{ArcDesktop, DiffBase, OpenSource};
+use crate::{ArcDesktop, DiffBase, OpenSource, Terminal};
 use eframe::{egui, App, Frame, NativeOptions};
 use similar::ChangeTag;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 const FIXTURE: &str = "workspace.txt";
 const BASELINE: &str = "packaged workspace baseline";
 const WORKING_COPY: &str = "packaged workspace working copy";
 const UPDATED: &str = "packaged workspace saved\n";
+const TERMINAL_OUTPUT: &str = "ARC_PACKAGED_TERMINAL_READY";
 
 #[derive(Clone, Copy)]
 pub enum Mode {
@@ -64,6 +66,8 @@ enum Stage {
     Attach,
     Review,
     Verify,
+    TerminalOutput(Instant),
+    TerminalExit(Instant),
     Recover,
     Finished,
 }
@@ -139,11 +143,62 @@ impl LaunchCheck {
             }
             Stage::Verify => {
                 self.verify_saved_edit()?;
-                self.finish(context, Ok(()));
+                if cfg!(target_os = "linux") {
+                    if self.app.project != self.repository {
+                        return Err("The fixture repository is not selected".to_owned());
+                    }
+                    let terminal = Terminal::start(&self.app.project, context.clone())?;
+                    terminal.send(
+                        format!("test -f {FIXTURE} && printf '\\n%s\\n' {TERMINAL_OUTPUT}\r")
+                            .into_bytes(),
+                    )?;
+                    self.app
+                        .terminals
+                        .insert(self.app.project.clone(), terminal);
+                    self.stage = Stage::TerminalOutput(Instant::now() + Duration::from_secs(8));
+                } else {
+                    self.finish(context, Ok(()));
+                }
+            }
+            Stage::TerminalOutput(deadline) => {
+                let terminal = self.terminal()?;
+                if terminal
+                    .screen()
+                    .lines()
+                    .any(|line| line.trim() == TERMINAL_OUTPUT)
+                {
+                    terminal.send(b"exit 7\r".to_vec())?;
+                    self.stage = Stage::TerminalExit(Instant::now() + Duration::from_secs(8));
+                } else if let Some(status) = terminal.exit_status() {
+                    return Err(format!(
+                        "The fixture shell exited before returning output. {status}"
+                    ));
+                } else if Instant::now() >= deadline {
+                    return Err("The fixture shell did not return the expected output".to_owned());
+                }
+            }
+            Stage::TerminalExit(deadline) => {
+                if let Some(status) = self.terminal()?.exit_status() {
+                    if status.exit_code() != 7 {
+                        return Err(format!(
+                            "The fixture shell returned an unexpected status. {status}"
+                        ));
+                    }
+                    self.finish(context, Ok(()));
+                } else if Instant::now() >= deadline {
+                    return Err("The fixture shell did not exit after receiving input".to_owned());
+                }
             }
             _ => {}
         }
         Ok(())
+    }
+
+    fn terminal(&self) -> Result<&Terminal, String> {
+        self.app
+            .terminals
+            .get(&self.app.project)
+            .ok_or_else(|| "The fixture shell session disappeared".to_owned())
     }
 
     fn verify_saved_edit(&self) -> Result<(), String> {

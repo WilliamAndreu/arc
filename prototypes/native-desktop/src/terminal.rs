@@ -348,7 +348,12 @@ mod tests {
     fn shell_returns_command_output() {
         let directory = tempfile::tempdir().unwrap();
         let terminal = Terminal::start(directory.path(), egui::Context::default()).unwrap();
-        terminal.send(b"echo ARC_PTY_READY\r".to_vec()).unwrap();
+        let command = if cfg!(windows) {
+            "echo ARC_PTY_READY\r"
+        } else {
+            "printf '\\n%s\\n' ARC_PTY_READY\r"
+        };
+        terminal.send(command.as_bytes().to_vec()).unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline {
             if terminal

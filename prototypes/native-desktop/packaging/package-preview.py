@@ -138,8 +138,14 @@ def create_workspace_fixture(temporary):
 
 
 def run_workspace_check(executable, repository, marker, mode, expected):
+    environment = os.environ.copy()
+    if sys.platform == "linux":
+        shell_home = marker.parent / "shell-home"
+        shell_home.mkdir(exist_ok=True)
+        environment.update(SHELL="/bin/sh", HOME=str(shell_home))
+        environment.pop("ENV", None)
     result = subprocess.run(
-        [executable, mode, marker], cwd=repository,
+        [executable, mode, marker], cwd=repository, env=environment,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         text=True, errors="replace", timeout=30,
     )
@@ -198,7 +204,8 @@ def main():
             repository = create_workspace_fixture(temporary)
             run_workspace_check(executable, repository, marker, "--smoke-launch", "Arc workspace verified")
             run_workspace_check(executable, repository, marker, "--smoke-recover", "Arc workspace recovered")
-            print(f"Verified the packaged workspace launch, Git review, saved edit, and restart in {package}")
+            terminal_check = ", terminal round trip" if sys.platform == "linux" else ""
+            print(f"Verified the packaged workspace launch, Git review, saved edit{terminal_check}, and restart in {package}")
     print(f"Verified package payload in {package}")
 
 
