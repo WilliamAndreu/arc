@@ -120,14 +120,14 @@ def package_windows(binary, version, output, temporary):
     return package, check_payload(binary, extracted)
 
 
-def create_workspace_fixture(temporary):
-    repository = temporary / "workspace"
+def create_workspace_fixture(temporary, name="workspace"):
+    repository = temporary / name
     run("git", "-c", "init.templateDir=", "init", "-q", repository)
     fixture = repository / "workspace.txt"
     fixture.write_bytes(b"packaged workspace baseline\n")
     run("git", "-C", repository, "add", fixture.name)
     hooks = temporary / "empty-hooks"
-    hooks.mkdir()
+    hooks.mkdir(exist_ok=True)
     run(
         "git", "-C", repository, "-c", "user.name=Arc preview",
         "-c", "user.email=arc-preview@example.invalid", "-c", "commit.gpgsign=false",
@@ -202,10 +202,12 @@ def main():
         if options.launch_check:
             marker = temporary / "launch-ready.txt"
             repository = create_workspace_fixture(temporary)
+            if sys.platform == "linux":
+                create_workspace_fixture(temporary, "companion")
             run_workspace_check(executable, repository, marker, "--smoke-launch", "Arc workspace verified")
             run_workspace_check(executable, repository, marker, "--smoke-recover", "Arc workspace recovered")
-            terminal_check = ", terminal round trip" if sys.platform == "linux" else ""
-            print(f"Verified the packaged workspace launch, Git review, saved edit{terminal_check}, and restart in {package}")
+            linux_checks = ", terminal round trip, and two-repository decision recovery" if sys.platform == "linux" else ""
+            print(f"Verified the packaged workspace launch, Git review, saved edit, and restart{linux_checks} in {package}")
     print(f"Verified package payload in {package}")
 
 
