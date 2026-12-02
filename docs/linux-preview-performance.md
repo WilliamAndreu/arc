@@ -19,3 +19,22 @@ The optimized package for [PR #49](https://github.com/WilliamAndreu/arc/pull/49)
 The packaged workspace check attached a disposable Git repository, reviewed a tracked file against its committed version, and saved an edit. Each timed launch started a new Arc process with a fresh copy of the resulting workspace database. The driver measured from process spawn until the window displayed the attached repository's branch and Git status, using an X11 pixel comparison with a settled reference frame. Filesystem caches were warm. The median of ten starts was 90.9 ms (88.1–93.1 ms). Arc's idle RSS, sampled one second after the ready frame, was 116.2 MiB (116.0–116.4 MiB). Arc's shell and assistant processes were closed, and the reported RSS excludes Xvfb.
 
 This covers a process restart with a small attached repository on Linux under resource limits. Reference hardware, cold filesystem caches, concurrent workloads, and measurements on Windows and macOS remain pending.
+
+## Concurrent terminal output in one window
+
+Measured the optimized Debian package from the tree at `b239109` using Rust 1.100.1. The package SHA-256 was `fa2de43f00f120f90697343fe6ec3ef23b1608fcccd1f1f48ea42cb20028fae4`.
+
+The host and virtual display matched the startup benchmark. The benchmark driver, Arc, and Xvfb ran in a systemd scope with a 4 GiB memory limit and swap disabled. A `taskset -c 0,1` launch restricted the processes to two logical CPUs on distinct physical cores. The application process reported the expected CPU affinity and cgroup limits.
+
+One Arc window opened four local shells in four disposable repositories under one work item. Three background shells each printed a short line and appended a counter to their fixture every loop, with a 50 ms sleep. The foreground shell remained interactive. The driver injected XTest input and waited for the relevant region to match a captured reference for the expected character or destination pane. Each interaction had 25 trials. The 95th percentile uses the nearest rank.
+
+| Interaction | Median | p95 | Maximum |
+| --- | ---: | ---: | ---: |
+| Type one character in the foreground shell | 21.1 ms | 29.3 ms | 30.2 ms |
+| Alternate between Home and Decisions | 14.4 ms | 18.3 ms | 19.5 ms |
+
+Each background shell produced 80 lines over the latency workload. The file counters count lines produced by the shell. They do not measure terminal painting or PTY buffer consumption.
+
+During the following 60-second run, each background shell produced about 1,100 lines, or about 18 lines per second. RSS was sampled every five seconds from `/proc/<pid>/smaps_rollup`. Across 13 samples, Arc stayed at 118.2 MiB and the four direct shell processes summed to 8.3 MiB at the reported precision. The combined sampled RSS was 126.5 MiB. This sum includes shared pages counted by each process and excludes Xvfb, the driver, and transient `sleep` processes.
+
+Both interactions were below the 50 ms target under this workload. The sustained run describes one window over one minute. The two-window workload, resource release when closing a view, long-duration behavior, and validation on the reference machine remain open.
