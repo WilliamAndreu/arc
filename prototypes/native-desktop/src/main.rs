@@ -522,7 +522,7 @@ impl ArcDesktop {
 
     fn show_terminal(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Terminal").strong().size(15.0));
+            let terminal_label = ui.label(RichText::new("Terminal").strong().size(15.0));
             if let Some(terminal) = self.terminals.get_mut(&self.project) {
                 ui.label(&terminal.label);
                 let exited = if let Some(status) = terminal.exit_status() {
@@ -566,22 +566,29 @@ impl ArcDesktop {
                         Some(Assistant::ClaudeCode),
                         "Claude Code",
                     );
-                });
+                })
+                .response
+                .labelled_by(terminal_label.id);
             if self.launch_assistant.is_some() {
-                ui.label("Model");
+                let model_label = ui.label("Model");
                 ui.add(
                     TextEdit::singleline(&mut self.model)
                         .hint_text("Provider default")
                         .desired_width(155.0),
-                );
+                )
+                .labelled_by(model_label.id);
                 ui.checkbox(&mut self.resume_assistant, "Resume");
                 if self.resume_assistant {
-                    ui.add(
-                        TextEdit::singleline(&mut self.resume_session)
-                            .hint_text("Session ID or name")
-                            .desired_width(145.0),
-                    )
-                    .on_hover_text("Leave blank to open the provider's session picker.");
+                    let session = ui
+                        .add(
+                            TextEdit::singleline(&mut self.resume_session)
+                                .hint_text("Session ID or name")
+                                .desired_width(145.0),
+                        )
+                        .on_hover_text("Leave blank to open the provider's session picker.");
+                    ui.ctx().accesskit_node_builder(session.id, |node| {
+                        node.set_label("Session ID or name");
+                    });
                 }
             }
             if ui
@@ -767,7 +774,7 @@ impl eframe::App for ArcDesktop {
                     ui.selectable_value(&mut self.view, WorkspaceView::Jira, "Jira");
                     ui.selectable_value(&mut self.view, WorkspaceView::Prometheus, "Prometheus");
                     let mut selected = None;
-                    egui::ComboBox::from_id_salt("repositories")
+                    let repository_picker = egui::ComboBox::from_id_salt("repositories")
                         .selected_text(
                             self.project
                                 .file_name()
@@ -787,6 +794,10 @@ impl eframe::App for ArcDesktop {
                                     selected = Some(repository.clone());
                                 }
                             }
+                        });
+                    ui.ctx()
+                        .accesskit_node_builder(repository_picker.response.id, |node| {
+                            node.set_label("Project repository");
                         });
                     if let Some(repository) = selected {
                         if self.select_repository(repository) {
@@ -809,12 +820,13 @@ impl eframe::App for ArcDesktop {
                 });
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
-                    ui.label("Repository");
+                    let repository_label = ui.label("Repository");
                     ui.add(
                         TextEdit::singleline(&mut self.repository_path)
                             .hint_text("Local Git repository path")
                             .desired_width(260.0),
-                    );
+                    )
+                    .labelled_by(repository_label.id);
                     if ui
                         .add_enabled(
                             !self.repository_path.trim().is_empty(),
@@ -833,12 +845,13 @@ impl eframe::App for ArcDesktop {
                 });
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
-                    ui.label("File");
+                    let file_label = ui.label("File");
                     ui.add(
                         TextEdit::singleline(&mut self.path)
                             .hint_text("Path relative to the workspace")
                             .desired_width(360.0),
-                    );
+                    )
+                    .labelled_by(file_label.id);
                     if ui.button("Open").clicked() {
                         self.open();
                     }

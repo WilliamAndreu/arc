@@ -42,13 +42,16 @@ impl Decisions {
             ui.heading("Work item decisions");
             if let Some(source) = source {
                 ui.label(format!("Source repository · {}", source.display()));
-                ui.add_enabled(
+                let draft_field = ui.add_enabled(
                     !self.saving,
                     egui::TextEdit::multiline(&mut self.draft)
                         .desired_rows(3)
                         .desired_width(500.0)
                         .hint_text("Record a confirmed decision"),
                 );
+                ui.ctx().accesskit_node_builder(draft_field.id, |node| {
+                    node.set_label("Record a confirmed decision");
+                });
                 let draft = self.draft.trim();
                 if ui
                     .add_enabled(
