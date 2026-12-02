@@ -1,0 +1,54 @@
+name: Arc PR watch
+
+on:
+  workflow_run:
+    workflows: [GitFlow, Rust verification, Desktop preview artifacts]
+    types: [completed]
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+  checks: read
+  statuses: read
+
+concurrency:
+  group: arc-pr-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Collect current PR checks
+        shell: bash
+        run: |
+          {
+            echo '## Arc pull requests targeting develop'
+            echo
+            gh pr list --state open --base develop --limit 100 --json number --jq '.[].number' > "${RUNNER_TEMP}/arc-pr-numbers"
+            while IFS= read -r number; do
+              [[ "$number" =~ ^[0-9]+$ ]] || exit 1
+              printf '### [PR #%s](https://github.com/%s/pull/%s)\n\n' "$number" "$GH_REPO" "$number"
+              code=0
+              gh pr checks "$number" --json name,bucket > "${RUNNER_TEMP}/arc-pr-checks" || code=$?
+              if [[ "$code" == 0 || "$code" == 1 || "$code" == 8 ]]; then
+                if jq -e 'type == "array"' "${RUNNER_TEMP}/arc-pr-checks" > /dev/null; then
+                  jq -r '.[] | "- <code>" + (.bucket | @html) + "</code> · <code>" + (.name | gsub("[\r\n]"; " ") | @html) + "</code>"' "${RUNNER_TEMP}/arc-pr-checks"
+                  if jq -e 'any(.[]; .bucket == "fail" or .bucket == "cancel")' "${RUNNER_TEMP}/arc-pr-checks" > /dev/null; then
+                    echo "::warning::PR #$number has failed or cancelled checks. See the run summary."
+                  fi
+                else
+                  echo '- Check status unavailable.'
+                fi
+              else
+                echo '- Check status unavailable.'
+              fi
+              echo
+            done < "${RUNNER_TEMP}/arc-pr-numbers"
+          } >> "$GITHUB_STEP_SUMMARY"

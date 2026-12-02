@@ -7,3 +7,9 @@
 - Keep commits focused on one reviewable change. Link the issue or work item in the pull request and record the checks run, their results, and any pending verification.
 - Integrate through pull requests. Preserve individual feature commits and avoid direct pushes to `develop` or `master`.
 - When a version is ready, open a release pull request from `develop` to `master`. Include the version, release notes, and verification results. Tag the merge after the release is approved and integrated.
+
+## Specialist review
+
+- Use the scoped Codex roles under [.codex/agents](.codex/agents) for specialist work. Delegate architecture and defensive security review for changes to process, credential or isolation boundaries. Delegate verification independently of implementation when acceptance is consequential.
+- Use the GitHub delivery specialist for PR review and CI follow-up. Integrate only reviewed changes with the checks required by this repository. Linux is the product acceptance platform and macOS CI remains deferred during Linux delivery.
+- See [agent automation](docs/agent-automation.md) for hook behavior, PR monitoring and merge ownership.
