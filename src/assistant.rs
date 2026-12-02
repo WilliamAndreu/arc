@@ -98,6 +98,25 @@ impl Assistant {
         Ok(command)
     }
 
+    pub fn codex_profile_login(project: &Path, profile: &Path) -> io::Result<Command> {
+        let project = project.canonicalize()?;
+        let profile = profile.canonicalize()?;
+        if !profile.is_dir() || profile.starts_with(&project) {
+            return Err(io::Error::other(
+                "Choose a Codex profile outside the project",
+            ));
+        }
+        let mut command = Command::new(crate::executable::resolve("codex", &project)?);
+        command
+            .arg("login")
+            .current_dir(std::env::temp_dir())
+            .env("CODEX_HOME", profile);
+        for name in ["OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"] {
+            command.env_remove(name);
+        }
+        Ok(command)
+    }
+
     pub fn version_command(self, project: &Path) -> io::Result<Command> {
         let mut command = Command::new(crate::executable::resolve(self.executable(), project)?);
         command.arg("--version");
