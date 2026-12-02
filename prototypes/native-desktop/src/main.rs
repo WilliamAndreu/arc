@@ -9,7 +9,10 @@ mod github_review;
 mod home;
 mod jira_issue;
 mod project_rules;
+mod prometheus_preflight;
 mod prometheus_report;
+#[cfg(target_os = "linux")]
+mod prometheus_run;
 mod smoke;
 mod syntax;
 mod terminal;
@@ -28,6 +31,7 @@ use file_tree::FileTree;
 use find::FindInFile;
 use github_review::RemoteReview;
 use jira_issue::JiraIssue;
+use prometheus_preflight::PrometheusPreflight;
 use prometheus_report::PrometheusReport;
 use similar::{ChangeTag, TextDiff};
 use std::collections::HashMap;
@@ -80,6 +84,8 @@ enum DiskComparison {
 struct ArcDesktop {
     confirm_close: bool,
     close_approved: bool,
+    #[cfg(target_os = "linux")]
+    prometheus_close_pending: bool,
     path: String,
     project: PathBuf,
     document: Option<Document>,
@@ -102,6 +108,8 @@ struct ArcDesktop {
     verification: VerificationView,
     remote_review: RemoteReview,
     prometheus_report: PrometheusReport,
+    prometheus_preflight: PrometheusPreflight,
+    show_prometheus_preflight: bool,
     jira_issue: JiraIssue,
     activity: Option<[u32; 84]>,
     verification_attention: Option<Result<Vec<SavedVerification>, String>>,
@@ -122,6 +130,8 @@ impl ArcDesktop {
         Self {
             confirm_close: false,
             close_approved: false,
+            #[cfg(target_os = "linux")]
+            prometheus_close_pending: false,
             path: String::new(),
             project: std::env::current_dir().unwrap_or_default(),
             document: None,
@@ -144,6 +154,8 @@ impl ArcDesktop {
             verification: VerificationView::default(),
             remote_review: RemoteReview::default(),
             prometheus_report: PrometheusReport::default(),
+            prometheus_preflight: PrometheusPreflight::default(),
+            show_prometheus_preflight: false,
             jira_issue: JiraIssue::default(),
             activity: None,
             verification_attention: None,
@@ -241,7 +253,8 @@ impl ArcDesktop {
     }
 
     fn handle_window_close(&mut self, context: &egui::Context) {
-        if context.input(|input| input.viewport().close_requested())
+        let close_requested = context.input(|input| input.viewport().close_requested());
+        if close_requested
             && !self.close_approved
             && self.document.as_ref().is_some_and(Document::dirty)
         {
@@ -249,6 +262,16 @@ impl ArcDesktop {
             self.confirm_close = true;
         }
         if !self.confirm_close {
+            #[cfg(target_os = "linux")]
+            if close_requested || self.prometheus_close_pending {
+                let was_pending = self.prometheus_close_pending;
+                self.prometheus_close_pending = self.prometheus_preflight.cancel_for_close();
+                if self.prometheus_close_pending {
+                    context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                } else if was_pending {
+                    context.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
             return;
         }
 
@@ -276,6 +299,11 @@ impl ArcDesktop {
         }
         if self.close_approved {
             self.confirm_close = false;
+            #[cfg(target_os = "linux")]
+            if self.prometheus_preflight.cancel_for_close() {
+                self.prometheus_close_pending = true;
+                return;
+            }
             context.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
@@ -867,7 +895,45 @@ impl eframe::App for ArcDesktop {
             .frame(theme::content())
             .show_inside(ui, |ui| {
                 if self.view == WorkspaceView::Prometheus {
-                    self.prometheus_report.show(ui);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.selectable_value(&mut self.show_prometheus_preflight, false, "Reports");
+                        ui.selectable_value(
+                            &mut self.show_prometheus_preflight,
+                            true,
+                            "Validate specification",
+                        );
+                    });
+                    ui.separator();
+                    if self.show_prometheus_preflight {
+                        let project = self
+                            .repositories
+                            .contains(&self.project)
+                            .then_some(self.project.as_path());
+                        let commit = self
+                            .repository_status
+                            .as_ref()
+                            .filter(|status| Some(status.root.as_path()) == project)
+                            .and_then(|status| status.head.as_deref());
+                        let report = egui::ScrollArea::vertical()
+                            .id_salt("prometheus-preflight")
+                            .show(ui, |ui| self.prometheus_preflight.show(ui, project, commit))
+                            .inner;
+                        if let Some(report) = report {
+                            self.prometheus_report.show_completed_run(report);
+                            self.show_prometheus_preflight = false;
+                            ui.ctx().request_repaint();
+                        }
+                        return;
+                    }
+                    let status = self.repository_status.as_ref().filter(|status| {
+                        status.root == self.project && self.repositories.contains(&self.project)
+                    });
+                    if self.prometheus_report.show(ui, status) {
+                        self.view = WorkspaceView::Review;
+                        self.file_panel = Some(FilePanel::Changes);
+                        self.refresh_file_panel(FilePanel::Changes);
+                        ui.ctx().request_repaint();
+                    }
                 } else if self.view == WorkspaceView::Jira {
                     let branch = self
                         .repository_status

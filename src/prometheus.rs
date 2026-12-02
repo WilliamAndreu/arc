@@ -3,6 +3,18 @@
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::io::Read;
+#[cfg(target_os = "linux")]
+mod execution;
+#[cfg(target_os = "linux")]
+pub use execution::RunExecution;
+mod preparation;
+mod runtime;
+mod snapshot;
+mod specification;
+pub use preparation::PreparedRun;
+pub use runtime::PinnedRuntime;
+pub use snapshot::ProjectSnapshot;
+pub use specification::{validate_specification, ValidatedSpecification, ENGINE_COMMIT};
 
 const MAX_REPORT_BYTES: u64 = 8 * 1024 * 1024;
 
@@ -158,6 +170,11 @@ pub fn read_summary(input: impl Read) -> std::io::Result<RunSummary> {
     }
     Ok(summary)
 }
+
+#[cfg(target_os = "linux")]
+mod process;
+#[cfg(target_os = "linux")]
+pub use process::RunProcess;
 
 #[cfg(test)]
 mod tests {

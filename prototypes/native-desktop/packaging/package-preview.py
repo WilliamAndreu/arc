@@ -2,6 +2,7 @@
 """Build and check an installable Arc preview on the current desktop platform."""
 
 import argparse
+from contextlib import contextmanager
 import filecmp
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 
 
@@ -150,6 +152,26 @@ def run_workspace_check(executable, repository, marker, mode, expected):
         raise RuntimeError(f"The packaged desktop app did not complete {mode}")
 
 
+def cleanup_package_directory(directory):
+    for attempt in range(6):
+        try:
+            directory.cleanup()
+            return
+        except PermissionError as error:
+            if sys.platform != "win32" or getattr(error, "winerror", None) != 32 or attempt == 5:
+                raise
+            time.sleep(2 ** attempt / 4)
+
+
+@contextmanager
+def package_directory():
+    directory = tempfile.TemporaryDirectory(prefix="arc-package-")
+    try:
+        yield Path(directory.name).resolve()
+    finally:
+        cleanup_package_directory(directory)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary-dir", type=Path, required=True)
@@ -169,8 +191,7 @@ def main():
         "darwin": package_macos,
         "win32": package_windows,
     }[sys.platform]
-    with tempfile.TemporaryDirectory(prefix="arc-package-") as directory:
-        temporary = Path(directory).resolve()
+    with package_directory() as temporary:
         package, executable = packager(binary, version, output, temporary)
         if options.launch_check:
             marker = temporary / "launch-ready.txt"
