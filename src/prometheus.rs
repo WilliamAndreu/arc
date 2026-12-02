@@ -59,6 +59,8 @@ fn has_reported_error<'de, D: serde::Deserializer<'de>>(value: D) -> Result<bool
 pub struct ReviewSummary {
     pub verdict: Verdict,
     pub skill_sha256: SkillHash,
+    #[serde(default)]
+    pub findings: Vec<String>,
 }
 
 #[derive(Debug, PartialEq, Eq, Deserialize)]
@@ -210,7 +212,8 @@ mod tests {
             "tasks": {"task": {"status": "blocked", "attempts": [
                 {"error": "engine timeout"},
                 {"implementation_skill_sha256": hash, "review": {
-                    "verdict": "changes_requested", "skill_sha256": hash
+                    "verdict": "changes_requested", "skill_sha256": hash,
+                    "findings": ["Document the expected package metadata"]
                 }}
             ]}}
         });
@@ -222,6 +225,8 @@ mod tests {
         assert!(!attempts[1].failure_recorded);
         let review = attempts[1].review.as_ref().unwrap();
         assert_eq!(review.verdict, Verdict::ChangesRequested);
+        assert_eq!(review.findings, ["Document the expected package metadata"]);
+        assert!(report.design.as_ref().unwrap().findings.is_empty());
         assert_eq!(review.skill_sha256.as_str(), hash);
 
         let mut malformed = payload;
