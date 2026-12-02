@@ -92,6 +92,7 @@ struct ArcDesktop {
     project: PathBuf,
     document: Option<Document>,
     terminals: HashMap<PathBuf, Terminal>,
+    detached_terminal: Option<PathBuf>,
     workspace: Workspace,
     repository_path: String,
     repositories: Vec<PathBuf>,
@@ -138,6 +139,7 @@ impl ArcDesktop {
             project: std::env::current_dir().unwrap_or_default(),
             document: None,
             terminals: HashMap::new(),
+            detached_terminal: None,
             workspace: Workspace::start(context.clone(), data_directory),
             repository_path: String::new(),
             repositories: Vec::new(),
@@ -532,7 +534,9 @@ impl ArcDesktop {
                     if let Some(pid) = terminal.process_id() {
                         ui.label(format!("PID {pid}"));
                     }
-                    ui.label("F6 to leave terminal focus");
+                    if self.detached_terminal.as_ref() != Some(&self.project) {
+                        ui.label("F6 to leave terminal focus");
+                    }
                     false
                 };
                 let action = if exited {
@@ -542,7 +546,25 @@ impl ArcDesktop {
                 };
                 if ui.button(action).clicked() {
                     self.terminals.remove(&self.project);
-                } else if let Some(rules) = &mut terminal.rules {
+                    if self.detached_terminal.as_ref() == Some(&self.project) {
+                        self.detached_terminal = None;
+                    }
+                    return;
+                }
+                if self.detached_terminal.as_ref() == Some(&self.project) {
+                    if ui.button("Focus terminal window").clicked() {
+                        ui.ctx().send_viewport_cmd_to(
+                            terminal_viewport(&self.project),
+                            egui::ViewportCommand::Focus,
+                        );
+                    }
+                } else if self.detached_terminal.is_none()
+                    && !exited
+                    && ui.button("Detach terminal").clicked()
+                {
+                    self.detached_terminal = Some(self.project.clone());
+                }
+                if let Some(rules) = &mut terminal.rules {
                     rules.show(ui);
                 }
                 return;
@@ -643,74 +665,134 @@ impl ArcDesktop {
             }
         });
         self.terminal_focused = false;
-        if let Some(terminal) = self.terminals.get(&self.project) {
-            ui.add_space(6.0);
-            let height = ui.available_height().max(80.0);
-            egui::ScrollArea::both()
-                .id_salt("terminal-output")
-                .max_height(height)
-                .show(ui, |ui| {
-                    let screen = terminal.screen();
-                    let galley = ui.painter().layout_no_wrap(
-                        screen.clone(),
-                        egui::TextStyle::Monospace.resolve(ui.style()),
-                        ui.visuals().text_color(),
-                    );
-                    let (rect, response) = ui.allocate_exact_size(
-                        egui::vec2(
-                            ui.available_width().max(galley.size().x + 24.0),
-                            height.max(galley.size().y + 20.0),
-                        ),
-                        egui::Sense::click(),
-                    );
-                    response.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &screen)
-                    });
-                    ui.painter().rect_filled(rect, 4, theme::CANVAS);
-                    ui.painter().galley(
-                        rect.left_top() + egui::vec2(12.0, 10.0),
-                        galley,
-                        ui.visuals().text_color(),
-                    );
-                    if response.clicked() && terminal.exit_status().is_none() {
-                        response.request_focus();
-                    }
-                    if terminal.exit_status().is_some() {
-                        response.surrender_focus();
-                    }
-                    self.terminal_focused =
-                        response.has_focus() && terminal.exit_status().is_none();
-                    if self.terminal_focused {
-                        ui.memory_mut(|memory| {
-                            memory.set_focus_lock_filter(
-                                response.id,
-                                egui::EventFilter {
-                                    tab: true,
-                                    horizontal_arrows: true,
-                                    vertical_arrows: true,
-                                    escape: true,
-                                },
-                            );
-                        });
-                        ui.painter().rect_stroke(
-                            response.rect,
-                            3,
-                            egui::Stroke::new(2.0_f32, theme::FOCUS),
-                            egui::StrokeKind::Inside,
-                        );
-                        if ui.input(|input| input.key_pressed(egui::Key::F6)) {
-                            response.surrender_focus();
-                            self.terminal_focused = false;
-                            return;
-                        }
-                        let result = ui.input(|input| terminal.input(&input.events));
-                        if let Err(error) = result {
-                            self.message = Some(error);
-                        }
-                    }
-                });
+        if self.detached_terminal.as_ref() != Some(&self.project) {
+            if let Some(terminal) = self.terminals.get(&self.project) {
+                draw_terminal(ui, terminal, &mut self.terminal_focused, &mut self.message);
+            }
         }
     }
+
+    fn show_detached_terminal(&mut self, context: &egui::Context) {
+        let Some(repository) = self.detached_terminal.as_ref() else {
+            return;
+        };
+        let Some(terminal) = self.terminals.get(repository) else {
+            self.detached_terminal = None;
+            return;
+        };
+        let title = repository.file_name().unwrap_or(repository.as_os_str());
+        let close = context.show_viewport_immediate(
+            terminal_viewport(repository),
+            egui::ViewportBuilder::default()
+                .with_title(format!("Arc Terminal · {}", title.to_string_lossy()))
+                .with_inner_size([840.0, 420.0])
+                .with_min_inner_size([400.0, 200.0]),
+            |ui, class| {
+                let mut dock = false;
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(&terminal.label);
+                    if let Some(status) = terminal.exit_status() {
+                        ui.label(status.to_string());
+                    } else {
+                        ui.label("F6 to leave terminal focus");
+                    }
+                    dock = ui.button("Return terminal to main window").clicked();
+                });
+                if dock
+                    || (class != egui::ViewportClass::EmbeddedWindow
+                        && ui.input(|input| input.viewport().close_requested()))
+                {
+                    return true;
+                }
+                let mut focused = false;
+                let mut message = None;
+                draw_terminal(ui, terminal, &mut focused, &mut message);
+                if let Some(message) = message {
+                    self.message = Some(message);
+                }
+                false
+            },
+        );
+        if close {
+            self.detached_terminal = None;
+            context.request_repaint();
+        }
+    }
+}
+
+fn terminal_viewport(repository: &Path) -> egui::ViewportId {
+    egui::ViewportId::from_hash_of(("arc-terminal", repository))
+}
+
+fn draw_terminal(
+    ui: &mut egui::Ui,
+    terminal: &Terminal,
+    focused: &mut bool,
+    message: &mut Option<String>,
+) {
+    ui.add_space(6.0);
+    let height = ui.available_height().max(80.0);
+    egui::ScrollArea::both()
+        .id_salt("terminal-output")
+        .max_height(height)
+        .show(ui, |ui| {
+            let screen = terminal.screen();
+            let galley = ui.painter().layout_no_wrap(
+                screen.clone(),
+                egui::TextStyle::Monospace.resolve(ui.style()),
+                ui.visuals().text_color(),
+            );
+            let (rect, response) = ui.allocate_exact_size(
+                egui::vec2(
+                    ui.available_width().max(galley.size().x + 24.0),
+                    height.max(galley.size().y + 20.0),
+                ),
+                egui::Sense::click(),
+            );
+            response
+                .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &screen));
+            ui.painter().rect_filled(rect, 4, theme::CANVAS);
+            ui.painter().galley(
+                rect.left_top() + egui::vec2(12.0, 10.0),
+                galley,
+                ui.visuals().text_color(),
+            );
+            if response.clicked() && terminal.exit_status().is_none() {
+                response.request_focus();
+            }
+            if terminal.exit_status().is_some() {
+                response.surrender_focus();
+            }
+            *focused = response.has_focus() && terminal.exit_status().is_none();
+            if *focused {
+                ui.memory_mut(|memory| {
+                    memory.set_focus_lock_filter(
+                        response.id,
+                        egui::EventFilter {
+                            tab: true,
+                            horizontal_arrows: true,
+                            vertical_arrows: true,
+                            escape: true,
+                        },
+                    );
+                });
+                ui.painter().rect_stroke(
+                    response.rect,
+                    3,
+                    egui::Stroke::new(2.0_f32, theme::FOCUS),
+                    egui::StrokeKind::Inside,
+                );
+                if ui.input(|input| input.key_pressed(egui::Key::F6)) {
+                    response.surrender_focus();
+                    *focused = false;
+                    return;
+                }
+                let result = ui.input(|input| terminal.input(&input.events));
+                if let Err(error) = result {
+                    *message = Some(error);
+                }
+            }
+        });
 }
 
 impl eframe::App for ArcDesktop {
@@ -881,7 +963,9 @@ impl eframe::App for ArcDesktop {
                 }
                 ui.add_space(5.0);
             });
-        let terminal_panel = if self.terminals.contains_key(&self.project) {
+        let terminal_panel = if self.terminals.contains_key(&self.project)
+            && self.detached_terminal.as_ref() != Some(&self.project)
+        {
             let max_height = (ui.available_height() * 0.45).max(152.0);
             egui::Panel::bottom("terminal-open")
                 .resizable(true)
@@ -1172,6 +1256,7 @@ impl eframe::App for ArcDesktop {
                 }
             });
         self.assistant_status.show(&context, &self.project);
+        self.show_detached_terminal(&context);
     }
 }
 
