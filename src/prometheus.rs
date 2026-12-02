@@ -3,6 +3,10 @@
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::io::Read;
+#[cfg(target_os = "linux")]
+mod execution;
+#[cfg(target_os = "linux")]
+pub use execution::RunExecution;
 mod preparation;
 mod runtime;
 mod snapshot;

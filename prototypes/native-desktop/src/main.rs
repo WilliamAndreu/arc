@@ -11,6 +11,8 @@ mod jira_issue;
 mod project_rules;
 mod prometheus_preflight;
 mod prometheus_report;
+#[cfg(target_os = "linux")]
+mod prometheus_run;
 mod smoke;
 mod syntax;
 mod terminal;
@@ -82,6 +84,8 @@ enum DiskComparison {
 struct ArcDesktop {
     confirm_close: bool,
     close_approved: bool,
+    #[cfg(target_os = "linux")]
+    prometheus_close_pending: bool,
     path: String,
     project: PathBuf,
     document: Option<Document>,
@@ -126,6 +130,8 @@ impl ArcDesktop {
         Self {
             confirm_close: false,
             close_approved: false,
+            #[cfg(target_os = "linux")]
+            prometheus_close_pending: false,
             path: String::new(),
             project: std::env::current_dir().unwrap_or_default(),
             document: None,
@@ -247,7 +253,8 @@ impl ArcDesktop {
     }
 
     fn handle_window_close(&mut self, context: &egui::Context) {
-        if context.input(|input| input.viewport().close_requested())
+        let close_requested = context.input(|input| input.viewport().close_requested());
+        if close_requested
             && !self.close_approved
             && self.document.as_ref().is_some_and(Document::dirty)
         {
@@ -255,6 +262,16 @@ impl ArcDesktop {
             self.confirm_close = true;
         }
         if !self.confirm_close {
+            #[cfg(target_os = "linux")]
+            if close_requested || self.prometheus_close_pending {
+                let was_pending = self.prometheus_close_pending;
+                self.prometheus_close_pending = self.prometheus_preflight.cancel_for_close();
+                if self.prometheus_close_pending {
+                    context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                } else if was_pending {
+                    context.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
             return;
         }
 
@@ -282,6 +299,11 @@ impl ArcDesktop {
         }
         if self.close_approved {
             self.confirm_close = false;
+            #[cfg(target_os = "linux")]
+            if self.prometheus_preflight.cancel_for_close() {
+                self.prometheus_close_pending = true;
+                return;
+            }
             context.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
@@ -887,7 +909,14 @@ impl eframe::App for ArcDesktop {
                             .repositories
                             .contains(&self.project)
                             .then_some(self.project.as_path());
-                        self.prometheus_preflight.show(ui, project);
+                        let commit = self
+                            .repository_status
+                            .as_ref()
+                            .filter(|status| Some(status.root.as_path()) == project)
+                            .and_then(|status| status.head.as_deref());
+                        egui::ScrollArea::vertical()
+                            .id_salt("prometheus-preflight")
+                            .show(ui, |ui| self.prometheus_preflight.show(ui, project, commit));
                         return;
                     }
                     let status = self.repository_status.as_ref().filter(|status| {

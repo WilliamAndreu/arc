@@ -11,13 +11,22 @@ const MAX_SPECIFICATION_BYTES: u64 = 256 * 1024;
 #[derive(Default)]
 pub struct PrometheusPreflight {
     engine: String,
+    #[cfg(target_os = "linux")]
+    run: crate::prometheus_run::RunControls,
     specification: String,
     pending: Option<(PathBuf, Receiver<ValidationResult>)>,
     result: Option<(PathBuf, ValidationResult)>,
 }
 
 impl PrometheusPreflight {
-    pub fn show(&mut self, ui: &mut egui::Ui, project: Option<&Path>) {
+    #[cfg(target_os = "linux")]
+    pub fn cancel_for_close(&mut self) -> bool {
+        self.run.cancel_for_close()
+    }
+
+    pub fn show(&mut self, ui: &mut egui::Ui, project: Option<&Path>, _commit: Option<&str>) {
+        #[cfg(target_os = "linux")]
+        self.run.show_status(ui);
         if let Some((origin, receiver)) = &self.pending {
             match receiver.try_recv() {
                 Ok(result) => {
@@ -40,7 +49,10 @@ impl PrometheusPreflight {
             ui.label("Attach a Git repository to validate a specification for it.");
             return;
         };
-        let idle = self.pending.is_none();
+        let validating = self.pending.is_some();
+        let idle = !validating;
+        #[cfg(target_os = "linux")]
+        let idle = idle && !self.run.busy();
         let mut changed = false;
         ui.add_enabled_ui(idle, |ui| {
             let engine = ui.label("Engine checkout");
@@ -73,11 +85,30 @@ impl PrometheusPreflight {
         {
             self.start(ui.ctx(), project);
         }
-        if !idle {
+        if validating {
             ui.label("Validating specification…");
         } else if let Some((_, result)) = self.result.as_ref().filter(|(root, _)| root == project) {
             match result {
-                Ok(specification) => show_result(ui, specification),
+                Ok(specification) => {
+                    show_result(ui, specification);
+                    #[cfg(target_os = "linux")]
+                    if idle {
+                        if let Some(commit) = _commit {
+                            self.run.show_start(
+                                ui,
+                                crate::prometheus_run::RunInputs {
+                                    engine: &self.engine,
+                                    specification: &self.specification,
+                                    project,
+                                    commit,
+                                    digest: &specification.spec_sha256,
+                                },
+                            );
+                        } else {
+                            ui.label("Refresh Git to select a commit for this run.");
+                        }
+                    }
+                }
                 Err(message) => {
                     ui.label(message);
                 }
@@ -118,6 +149,11 @@ impl PrometheusPreflight {
 }
 
 fn read_and_validate(engine: &Path, project: &Path, path: &Path) -> ValidationResult {
+    let specification = read_specification(path)?;
+    validate_specification(engine, project, &specification).map_err(|error| error.to_string())
+}
+
+pub(crate) fn read_specification(path: &Path) -> Result<String, String> {
     let metadata = path.metadata().map_err(|error| error.to_string())?;
     if !metadata.is_file() || metadata.len() > MAX_SPECIFICATION_BYTES {
         return Err("Choose a regular JSON specification file up to 256 KiB.".to_owned());
@@ -127,7 +163,7 @@ fn read_and_validate(engine: &Path, project: &Path, path: &Path) -> ValidationRe
     file.take(MAX_SPECIFICATION_BYTES + 1)
         .read_to_string(&mut specification)
         .map_err(|error| error.to_string())?;
-    validate_specification(engine, project, &specification).map_err(|error| error.to_string())
+    Ok(specification)
 }
 
 fn show_result(ui: &mut egui::Ui, specification: &ValidatedSpecification) {
@@ -148,16 +184,21 @@ fn show_result(ui: &mut egui::Ui, specification: &ValidatedSpecification) {
     });
     ui.add_space(8.0);
     ui.strong("Task order");
-    egui::ScrollArea::vertical().show_rows(ui, 22.0, specification.task_order.len(), |ui, rows| {
-        for index in rows {
-            ui.add(
-                egui::Label::new(format!(
-                    "{}. {}",
-                    index + 1,
-                    specification.task_order[index]
-                ))
-                .truncate(),
-            );
-        }
-    });
+    egui::ScrollArea::vertical().max_height(90.0).show_rows(
+        ui,
+        22.0,
+        specification.task_order.len(),
+        |ui, rows| {
+            for index in rows {
+                ui.add(
+                    egui::Label::new(format!(
+                        "{}. {}",
+                        index + 1,
+                        specification.task_order[index]
+                    ))
+                    .truncate(),
+                );
+            }
+        },
+    );
 }
