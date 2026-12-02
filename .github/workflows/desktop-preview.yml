@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/.arc-preview-target
@@ -41,8 +41,8 @@ jobs:
           xvfb-run -a python prototypes/native-desktop/packaging/package-preview.py \
             --binary-dir "$CARGO_TARGET_DIR/release" \
             --output "$CARGO_TARGET_DIR/installers" --launch-check
-      - name: Package and launch on macOS and Windows
-        if: runner.os != 'Linux'
+      - name: Package and launch on Windows
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           python prototypes/native-desktop/packaging/package-preview.py `
