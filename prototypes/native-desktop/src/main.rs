@@ -914,9 +914,15 @@ impl eframe::App for ArcDesktop {
                             .as_ref()
                             .filter(|status| Some(status.root.as_path()) == project)
                             .and_then(|status| status.head.as_deref());
-                        egui::ScrollArea::vertical()
+                        let report = egui::ScrollArea::vertical()
                             .id_salt("prometheus-preflight")
-                            .show(ui, |ui| self.prometheus_preflight.show(ui, project, commit));
+                            .show(ui, |ui| self.prometheus_preflight.show(ui, project, commit))
+                            .inner;
+                        if let Some(report) = report {
+                            self.prometheus_report.show_completed_run(report);
+                            self.show_prometheus_preflight = false;
+                            ui.ctx().request_repaint();
+                        }
                         return;
                     }
                     let status = self.repository_status.as_ref().filter(|status| {

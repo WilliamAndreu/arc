@@ -3,18 +3,19 @@ use arc_workspace::prometheus::{PreparedRun, RunExecution, RunStatus, RunSummary
 use eframe::egui;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::Arc;
 use std::time::Duration;
 
 #[derive(Default)]
 pub struct RunControls {
     profile: String,
     active: Option<ActiveRun>,
-    result: Option<Result<Option<RunSummary>, String>>,
+    result: Option<Result<Option<Arc<RunSummary>>, String>>,
 }
 
 struct ActiveRun {
     cancel: Option<Sender<()>>,
-    result: Receiver<Result<Option<RunSummary>, String>>,
+    result: Receiver<Result<Option<Arc<RunSummary>>, String>>,
 }
 
 pub struct RunInputs<'a> {
@@ -56,7 +57,7 @@ impl RunControls {
         false
     }
 
-    pub fn show_status(&mut self, ui: &mut egui::Ui) {
+    pub fn show_status(&mut self, ui: &mut egui::Ui) -> Option<Arc<RunSummary>> {
         self.update();
         if let Some(active) = &mut self.active {
             ui.horizontal_wrapped(|ui| {
@@ -89,6 +90,9 @@ impl RunControls {
                         ui.label("Run base commit");
                         ui.monospace(&report.base_commit);
                     });
+                    if ui.button("View run report").clicked() {
+                        return Some(Arc::clone(report));
+                    }
                 }
                 Ok(None) => {
                     ui.label("Run cancelled.");
@@ -98,6 +102,7 @@ impl RunControls {
                 }
             }
         }
+        None
     }
 
     pub fn show_start(&mut self, ui: &mut egui::Ui, input: RunInputs<'_>) {
@@ -132,7 +137,7 @@ impl RunControls {
             let worker = std::thread::Builder::new()
                 .name("prometheus-run".to_owned())
                 .spawn(move || {
-                    let run = || -> Result<Option<RunSummary>, String> {
+                    let run = || -> Result<Option<Arc<RunSummary>>, String> {
                         let source = read_specification(&specification)?;
                         let prepared =
                             PreparedRun::prepare(&engine, &project, &commit, &digest, &source)
@@ -150,7 +155,7 @@ impl RunControls {
                             if let Some(report) =
                                 running.poll().map_err(|error| error.to_string())?
                             {
-                                return Ok(Some(report));
+                                return Ok(Some(Arc::new(report)));
                             }
                             std::thread::sleep(Duration::from_millis(100));
                         }

@@ -1,9 +1,10 @@
-use arc_workspace::prometheus::{validate_specification, ValidatedSpecification};
+use arc_workspace::prometheus::{validate_specification, RunSummary, ValidatedSpecification};
 use eframe::egui;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::Arc;
 
 type ValidationResult = Result<ValidatedSpecification, String>;
 const MAX_SPECIFICATION_BYTES: u64 = 256 * 1024;
@@ -24,9 +25,16 @@ impl PrometheusPreflight {
         self.run.cancel_for_close()
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, project: Option<&Path>, _commit: Option<&str>) {
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        project: Option<&Path>,
+        _commit: Option<&str>,
+    ) -> Option<Arc<RunSummary>> {
         #[cfg(target_os = "linux")]
-        self.run.show_status(ui);
+        if let Some(report) = self.run.show_status(ui) {
+            return Some(report);
+        }
         if let Some((origin, receiver)) = &self.pending {
             match receiver.try_recv() {
                 Ok(result) => {
@@ -47,7 +55,7 @@ impl PrometheusPreflight {
         ui.heading("Validate specification");
         let Some(project) = project else {
             ui.label("Attach a Git repository to validate a specification for it.");
-            return;
+            return None;
         };
         let validating = self.pending.is_some();
         let idle = !validating;
@@ -114,6 +122,7 @@ impl PrometheusPreflight {
                 }
             }
         }
+        None
     }
 
     fn start(&mut self, context: &egui::Context, project: &Path) {
