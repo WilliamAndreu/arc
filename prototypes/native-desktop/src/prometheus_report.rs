@@ -82,7 +82,7 @@ impl PrometheusReport {
                                 ui.label("Base commit");
                                 ui.monospace(&report.base_commit);
                             });
-                            show_verification(ui, report.verification.as_ref());
+                            show_verification(ui, report.verification.as_ref(), &report.status);
                             ui.add_space(8.0);
                             if let Some(design) = &report.design {
                                 show_review(ui, "Design review", design);
@@ -220,6 +220,27 @@ fn show_review(ui: &mut egui::Ui, label: &str, review: &ReviewSummary) {
     };
     ui.label(format!("{label} · {verdict}"));
     show_skill(ui, "Review skill", &review.skill_sha256);
+    if !review.findings.is_empty() {
+        let count = review.findings.len();
+        let noun = if count == 1 { "finding" } else { "findings" };
+        egui::CollapsingHeader::new(format!("{count} review {noun}"))
+            .id_salt(label)
+            .default_open(review.verdict == Verdict::ChangesRequested)
+            .show(ui, |ui| {
+                for (index, finding) in review.findings.iter().take(20).enumerate() {
+                    let end = finding.char_indices().nth(2400).map(|(index, _)| index);
+                    let excerpt = &finding[..end.unwrap_or(finding.len())];
+                    ui.label(format!("{}. {excerpt}", index + 1));
+                    if end.is_some() && ui.small_button("Copy full finding").clicked() {
+                        ui.ctx().copy_text(finding.clone());
+                    }
+                    ui.add_space(4.0);
+                }
+                if count > 20 {
+                    ui.label(format!("Showing the first 20 of {count} findings."));
+                }
+            });
+    }
 }
 
 fn show_skill(ui: &mut egui::Ui, label: &str, hash: &SkillHash) {
@@ -233,9 +254,13 @@ fn show_skill(ui: &mut egui::Ui, label: &str, hash: &SkillHash) {
     });
 }
 
-fn show_verification(ui: &mut egui::Ui, verification: Option<&Verification>) {
+fn show_verification(ui: &mut egui::Ui, verification: Option<&Verification>, status: &RunStatus) {
     let Some(verification) = verification else {
-        ui.label("Verification pending");
+        ui.label(if *status == RunStatus::Blocked {
+            "Verification did not run"
+        } else {
+            "Verification pending"
+        });
         return;
     };
     let verdict = if verification.passed {
