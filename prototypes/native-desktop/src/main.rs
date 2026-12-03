@@ -611,27 +611,43 @@ impl ArcDesktop {
                 return;
             }
 
-            egui::ComboBox::from_id_salt("terminal-provider")
-                .selected_text(match self.launch_assistant {
-                    None => "Shell",
-                    Some(Assistant::Codex) => "Codex",
-                    Some(Assistant::ClaudeCode) => "Claude Code",
-                })
+            let provider_name = |provider| match provider {
+                None => "Shell",
+                Some(Assistant::Codex) => "Codex",
+                Some(Assistant::ClaudeCode) => "Claude Code",
+            };
+            let provider_picker = egui::ComboBox::from_id_salt("terminal-provider")
+                .selected_text(provider_name(self.launch_assistant))
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.launch_assistant, None, "Shell");
-                    ui.selectable_value(
-                        &mut self.launch_assistant,
-                        Some(Assistant::Codex),
-                        "Codex",
-                    );
-                    ui.selectable_value(
-                        &mut self.launch_assistant,
-                        Some(Assistant::ClaudeCode),
-                        "Claude Code",
-                    );
-                })
-                .response
-                .labelled_by(terminal_label.id);
+                    for provider in [None, Some(Assistant::Codex), Some(Assistant::ClaudeCode)] {
+                        if ui
+                            .selectable_value(
+                                &mut self.launch_assistant,
+                                provider,
+                                provider_name(provider),
+                            )
+                            .clicked()
+                        {
+                            ui.close();
+                            return true;
+                        }
+                    }
+                    false
+                });
+            if provider_picker.inner == Some(true) {
+                provider_picker.response.request_focus();
+            }
+            if cfg!(target_os = "linux") {
+                ui.ctx()
+                    .accesskit_node_builder(provider_picker.response.id, |node| {
+                        node.set_label(format!(
+                            "Terminal: {}",
+                            provider_name(self.launch_assistant)
+                        ));
+                    });
+            } else {
+                provider_picker.response.labelled_by(terminal_label.id);
+            }
             if self.launch_assistant.is_some() {
                 let model_label = ui.label("Model");
                 ui.add(
@@ -897,13 +913,13 @@ impl eframe::App for ArcDesktop {
                     ui.selectable_value(&mut self.view, WorkspaceView::Jira, "Jira");
                     ui.selectable_value(&mut self.view, WorkspaceView::Prometheus, "Prometheus");
                     let mut selected = None;
+                    let project_name = self
+                        .project
+                        .file_name()
+                        .unwrap_or(self.project.as_os_str())
+                        .to_string_lossy();
                     let repository_picker = egui::ComboBox::from_id_salt("repositories")
-                        .selected_text(
-                            self.project
-                                .file_name()
-                                .unwrap_or(self.project.as_os_str())
-                                .to_string_lossy(),
-                        )
+                        .selected_text(project_name.as_ref())
                         .width(160.0)
                         .show_ui(ui, |ui| {
                             for repository in &self.repositories {
@@ -915,20 +931,33 @@ impl eframe::App for ArcDesktop {
                                     .clicked()
                                 {
                                     selected = Some(repository.clone());
+                                    ui.close();
+                                    break;
                                 }
                             }
                         });
-                    ui.ctx()
-                        .accesskit_node_builder(repository_picker.response.id, |node| {
-                            node.set_label("Project repository");
-                        });
                     if let Some(repository) = selected {
+                        repository_picker.response.request_focus();
                         if self.select_repository(repository)
                             && self.approved_repositories.contains(&self.project)
                         {
                             self.message = self.workspace.inspect(self.project.clone()).err();
                         }
                     }
+                    ui.ctx()
+                        .accesskit_node_builder(repository_picker.response.id, |node| {
+                            if cfg!(target_os = "linux") {
+                                // Orca's focused combo-box announcement uses the accessible name.
+                                let project_name = self
+                                    .project
+                                    .file_name()
+                                    .unwrap_or(self.project.as_os_str())
+                                    .to_string_lossy();
+                                node.set_label(format!("Project repository: {project_name}"));
+                            } else {
+                                node.set_label("Project repository");
+                            }
+                        });
                     if let Some(status) = &self.repository_status {
                         let branch = status.branch.as_deref().unwrap_or("Detached HEAD");
                         let state = if status.dirty { "Changes" } else { "Clean" };
