@@ -611,12 +611,13 @@ impl ArcDesktop {
                 return;
             }
 
-            egui::ComboBox::from_id_salt("terminal-provider")
-                .selected_text(match self.launch_assistant {
-                    None => "Shell",
-                    Some(Assistant::Codex) => "Codex",
-                    Some(Assistant::ClaudeCode) => "Claude Code",
-                })
+            let provider = match self.launch_assistant {
+                None => "Shell",
+                Some(Assistant::Codex) => "Codex",
+                Some(Assistant::ClaudeCode) => "Claude Code",
+            };
+            let provider_picker = egui::ComboBox::from_id_salt("terminal-provider")
+                .selected_text(provider)
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut self.launch_assistant, None, "Shell");
                     ui.selectable_value(
@@ -629,9 +630,15 @@ impl ArcDesktop {
                         Some(Assistant::ClaudeCode),
                         "Claude Code",
                     );
-                })
-                .response
-                .labelled_by(terminal_label.id);
+                });
+            if cfg!(target_os = "linux") {
+                ui.ctx()
+                    .accesskit_node_builder(provider_picker.response.id, |node| {
+                        node.set_label(format!("Terminal: {provider}"));
+                    });
+            } else {
+                provider_picker.response.labelled_by(terminal_label.id);
+            }
             if self.launch_assistant.is_some() {
                 let model_label = ui.label("Model");
                 ui.add(
@@ -897,13 +904,13 @@ impl eframe::App for ArcDesktop {
                     ui.selectable_value(&mut self.view, WorkspaceView::Jira, "Jira");
                     ui.selectable_value(&mut self.view, WorkspaceView::Prometheus, "Prometheus");
                     let mut selected = None;
+                    let project_name = self
+                        .project
+                        .file_name()
+                        .unwrap_or(self.project.as_os_str())
+                        .to_string_lossy();
                     let repository_picker = egui::ComboBox::from_id_salt("repositories")
-                        .selected_text(
-                            self.project
-                                .file_name()
-                                .unwrap_or(self.project.as_os_str())
-                                .to_string_lossy(),
-                        )
+                        .selected_text(project_name.as_ref())
                         .width(160.0)
                         .show_ui(ui, |ui| {
                             for repository in &self.repositories {
@@ -920,7 +927,12 @@ impl eframe::App for ArcDesktop {
                         });
                     ui.ctx()
                         .accesskit_node_builder(repository_picker.response.id, |node| {
-                            node.set_label("Project repository");
+                            if cfg!(target_os = "linux") {
+                                // Orca's focused combo-box announcement uses the accessible name.
+                                node.set_label(format!("Project repository: {project_name}"));
+                            } else {
+                                node.set_label("Project repository");
+                            }
                         });
                     if let Some(repository) = selected {
                         if self.select_repository(repository)
