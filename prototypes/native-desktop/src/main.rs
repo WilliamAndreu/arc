@@ -83,9 +83,58 @@ enum DiskComparison {
     Unavailable(String),
 }
 
+#[derive(Default)]
+struct DialogFocus {
+    previous: Option<egui::Id>,
+    opened: bool,
+    pending_return: Option<egui::Id>,
+}
+
+impl DialogFocus {
+    fn begin(&mut self, context: &egui::Context) -> bool {
+        if self.opened {
+            return false;
+        }
+        self.opened = true;
+        if self.previous.is_none() {
+            self.previous = context.memory(|memory| memory.focused());
+        }
+        true
+    }
+
+    fn restore(&mut self, context: &egui::Context) {
+        self.opened = false;
+        self.pending_return = self.previous.take();
+        if self.pending_return.is_some() {
+            context.request_repaint();
+        }
+    }
+
+    fn restore_when_closed(&mut self, context: &egui::Context) {
+        let Some(id) = self.pending_return else {
+            return;
+        };
+        if context.memory(|memory| memory.top_modal_layer().is_none()) {
+            self.pending_return = None;
+            context.memory_mut(|memory| memory.request_focus(id));
+        } else {
+            context.request_repaint();
+        }
+    }
+}
+
+fn name_dialog(ui: &egui::Ui, title: &str) {
+    ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+        node.set_role(egui::accesskit::Role::Dialog);
+        node.set_label(title);
+        node.set_modal();
+    });
+}
+
 struct ArcDesktop {
     confirm_close: bool,
     close_approved: bool,
+    close_focus: DialogFocus,
     #[cfg(target_os = "linux")]
     prometheus_close_pending: bool,
     path: String,
@@ -98,6 +147,7 @@ struct ArcDesktop {
     repositories: Vec<PathBuf>,
     approved_repositories: std::collections::HashSet<PathBuf>,
     trust_candidate: Option<(PathBuf, bool)>,
+    trust_focus: DialogFocus,
     repository_status: Option<RepositoryStatus>,
     file_panel: Option<FilePanel>,
     changed_files: Option<Result<Vec<ChangedFile>, String>>,
@@ -135,6 +185,7 @@ impl ArcDesktop {
         Self {
             confirm_close: false,
             close_approved: false,
+            close_focus: DialogFocus::default(),
             #[cfg(target_os = "linux")]
             prometheus_close_pending: false,
             path: String::new(),
@@ -147,6 +198,7 @@ impl ArcDesktop {
             repositories: Vec::new(),
             approved_repositories: std::collections::HashSet::new(),
             trust_candidate: None,
+            trust_focus: DialogFocus::default(),
             repository_status: None,
             file_panel: None,
             changed_files: None,
@@ -283,14 +335,21 @@ impl ArcDesktop {
             return;
         }
 
+        let title = "Unsaved changes";
+        let opening = self.close_focus.begin(context);
         let modal = egui::Modal::new(egui::Id::new("unsaved-close")).show(context, |ui| {
-            ui.heading("Unsaved changes");
+            name_dialog(ui, title);
+            ui.heading(title);
             ui.label("Save your changes before closing Arc?");
             if let Some(message) = &self.message {
                 ui.colored_label(Color32::from_rgb(247, 170, 141), message);
             }
             ui.horizontal(|ui| {
-                if ui.button("Cancel").clicked() {
+                let cancel = ui.button("Cancel");
+                if opening {
+                    cancel.request_focus();
+                }
+                if cancel.clicked() {
                     self.confirm_close = false;
                 }
                 if ui.button("Discard and close").clicked() {
@@ -304,6 +363,14 @@ impl ArcDesktop {
         });
         if modal.should_close() {
             self.confirm_close = false;
+        }
+        if !self.confirm_close || self.close_approved {
+            if self.trust_candidate.is_some() {
+                self.close_focus = DialogFocus::default();
+                self.trust_focus.opened = false;
+            } else {
+                self.close_focus.restore(context);
+            }
         }
         if self.close_approved {
             self.confirm_close = false;
@@ -448,12 +515,19 @@ impl ArcDesktop {
         let Some((root, attach)) = self.trust_candidate.as_ref() else {
             return;
         };
+        let title = "Trust this repository?";
+        let opening = self.trust_focus.begin(context);
         let modal = egui::Modal::new(egui::Id::new("repository-trust")).show(context, |ui| {
-            ui.heading("Trust this repository?");
+            name_dialog(ui, title);
+            ui.heading(title);
             ui.label(root.display().to_string());
             ui.label("Git may run configured helpers when inspecting this repository. Approval lasts until Arc closes.");
             ui.horizontal(|ui| {
-                if ui.button("Cancel").clicked() {
+                let cancel = ui.button("Cancel");
+                if opening {
+                    cancel.request_focus();
+                }
+                if cancel.clicked() {
                     return Some(false);
                 }
                 ui.button("Trust and inspect").clicked().then_some(true)
@@ -464,6 +538,7 @@ impl ArcDesktop {
         }
         if modal.inner.is_some() || modal.should_close() {
             self.trust_candidate = None;
+            self.trust_focus.restore(context);
         }
     }
 
@@ -856,6 +931,10 @@ impl eframe::App for ArcDesktop {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.update_workspace();
         let context = ui.ctx().clone();
+        if !self.confirm_close && self.trust_candidate.is_none() {
+            self.trust_focus.restore_when_closed(&context);
+            self.close_focus.restore_when_closed(&context);
+        }
         for terminal in self.terminals.values_mut() {
             if let Err(error) = terminal.update_process_status(&context) {
                 self.message = Some(format!("Could not read the session status. {error}"));
@@ -981,24 +1060,25 @@ impl eframe::App for ArcDesktop {
                             .desired_width(260.0),
                     )
                     .labelled_by(repository_label.id);
-                    if ui
-                        .add_enabled(
-                            !self.repository_path.trim().is_empty(),
-                            egui::Button::new("Attach"),
-                        )
-                        .clicked()
-                    {
+                    let attach = ui.add_enabled(
+                        !self.repository_path.trim().is_empty(),
+                        egui::Button::new("Attach"),
+                    );
+                    if attach.clicked() {
                         let path = self.project.join(self.repository_path.trim());
+                        self.trust_focus.previous = Some(attach.id);
                         self.message = self.workspace.attach(path).err();
                     }
                     if self.approved_repositories.contains(&self.project) {
                         if ui.button("Refresh Git").clicked() {
                             self.message = self.workspace.inspect(self.project.clone()).err();
                         }
-                    } else if self.repositories.contains(&self.project)
-                        && ui.button("Trust repository").clicked()
-                    {
-                        self.message = self.workspace.request_trust(self.project.clone()).err();
+                    } else if self.repositories.contains(&self.project) {
+                        let trust = ui.button("Trust repository");
+                        if trust.clicked() {
+                            self.trust_focus.previous = Some(trust.id);
+                            self.message = self.workspace.request_trust(self.project.clone()).err();
+                        }
                     }
                 });
                 ui.add_space(4.0);
@@ -1165,13 +1245,12 @@ impl eframe::App for ArcDesktop {
                     let mut clear_comparison = false;
                     let mut save_over_disk = false;
                     ui.columns(2, |panes| {
-                        panes[0].heading(
-                            document
-                                .path
-                                .file_name()
-                                .unwrap_or_default()
-                                .to_string_lossy(),
-                        );
+                        let filename = document
+                            .path
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy();
+                        panes[0].heading(filename.as_ref());
                         if document.dirty() {
                             panes[0].label("Unsaved changes");
                         }
@@ -1199,7 +1278,10 @@ impl eframe::App for ArcDesktop {
                                 let row_height = ui.text_style_height(&egui::TextStyle::Monospace);
                                 let rows =
                                     (ui.available_height() / row_height).clamp(4.0, 80.0) as usize;
+                                let editor_id =
+                                    ui.make_persistent_id(("document-editor", &document.path));
                                 let editor = TextEdit::multiline(&mut document.text)
+                                    .id(editor_id)
                                     .desired_rows(rows)
                                     .code_editor()
                                     .desired_width(f32::INFINITY);
@@ -1208,6 +1290,9 @@ impl eframe::App for ArcDesktop {
                                 } else {
                                     editor.show(ui)
                                 };
+                                ui.ctx().accesskit_node_builder(output.response.id, |node| {
+                                    node.set_label(format!("Editor: {filename}"));
+                                });
                                 changed = output.response.changed();
                                 if let Some(index) = reveal {
                                     let cursor = egui::text::CCursor::new(index);
@@ -1290,23 +1375,32 @@ impl eframe::App for ArcDesktop {
                                 } else {
                                     ui.spacing_mut().item_spacing.y = 0.0;
                                     for (tag, text) in &self.diff {
-                                        let (prefix, color) = match tag {
-                                            ChangeTag::Delete => {
-                                                ("−", Color32::from_rgb(249, 166, 161))
+                                        let (prefix, color, change) = match tag {
+                                            ChangeTag::Delete => (
+                                                "−",
+                                                Color32::from_rgb(249, 166, 161),
+                                                Some("Removed"),
+                                            ),
+                                            ChangeTag::Insert => (
+                                                "+",
+                                                Color32::from_rgb(151, 224, 182),
+                                                Some("Added"),
+                                            ),
+                                            ChangeTag::Equal => {
+                                                (" ", Color32::from_gray(175), None)
                                             }
-                                            ChangeTag::Insert => {
-                                                ("+", Color32::from_rgb(151, 224, 182))
-                                            }
-                                            ChangeTag::Equal => (" ", Color32::from_gray(175)),
                                         };
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "{prefix} {}",
-                                                text.trim_end_matches(['\r', '\n'])
-                                            ))
-                                            .monospace()
-                                            .color(color),
+                                        let line = text.trim_end_matches(['\r', '\n']);
+                                        let response = ui.label(
+                                            RichText::new(format!("{prefix} {line}"))
+                                                .monospace()
+                                                .color(color),
                                         );
+                                        if let Some(change) = change {
+                                            ui.ctx().accesskit_node_builder(response.id, |node| {
+                                                node.set_value(format!("{change}: {line}"));
+                                            });
+                                        }
                                     }
                                 }
                             });
