@@ -1375,32 +1375,21 @@ impl eframe::App for ArcDesktop {
                                 } else {
                                     ui.spacing_mut().item_spacing.y = 0.0;
                                     for (tag, text) in &self.diff {
-                                        let (prefix, color, change) = match tag {
-                                            ChangeTag::Delete => (
-                                                "−",
-                                                Color32::from_rgb(249, 166, 161),
-                                                Some("Removed"),
-                                            ),
-                                            ChangeTag::Insert => (
-                                                "+",
-                                                Color32::from_rgb(151, 224, 182),
-                                                Some("Added"),
-                                            ),
-                                            ChangeTag::Equal => {
-                                                (" ", Color32::from_gray(175), None)
+                                        let (prefix, color) = match tag {
+                                            ChangeTag::Delete => {
+                                                ("Removed:", Color32::from_rgb(249, 166, 161))
                                             }
+                                            ChangeTag::Insert => {
+                                                ("Added:", Color32::from_rgb(151, 224, 182))
+                                            }
+                                            ChangeTag::Equal => ("", Color32::from_gray(175)),
                                         };
                                         let line = text.trim_end_matches(['\r', '\n']);
-                                        let response = ui.label(
-                                            RichText::new(format!("{prefix} {line}"))
+                                        ui.label(
+                                            RichText::new(format!("{prefix:<9}{line}"))
                                                 .monospace()
                                                 .color(color),
                                         );
-                                        if let Some(change) = change {
-                                            ui.ctx().accesskit_node_builder(response.id, |node| {
-                                                node.set_value(format!("{change}: {line}"));
-                                            });
-                                        }
                                     }
                                 }
                             });
