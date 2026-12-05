@@ -158,6 +158,46 @@ def run_workspace_check(executable, repository, marker, mode, expected):
         raise RuntimeError(f"The packaged desktop app did not complete {mode}")
 
 
+def run_accessibility_check(executable, repository, marker, environment):
+    subprocess.run(
+        ["dbus-run-session", "--", "/usr/bin/python3",
+         PACKAGE_DIR / "check-accessibility.py", executable, repository, marker],
+        env=environment, check=True, timeout=60,
+    )
+
+
+def run_wayland_check(executable, repository, marker, environment):
+    runtime = marker.parent / "wayland-runtime"
+    runtime.mkdir(mode=0o700)
+    socket = "wayland-arc-check"
+    compositor_environment = dict(environment, XDG_RUNTIME_DIR=str(runtime))
+    log = runtime / "weston.log"
+    # Kiosk places the second surface over the first. The nested X11 backend
+    # supplies a seat so Weston can reactivate the root after the child closes.
+    with subprocess.Popen(
+        ["weston", "--backend=x11-backend.so", "--shell=kiosk-shell.so",
+         "--use-pixman", "--width=1100", "--height=700", f"--socket={socket}",
+         "--no-config", "--idle-time=0", f"--log={log}"],
+        env=compositor_environment,
+    ) as compositor:
+        try:
+            deadline = time.monotonic() + 8
+            while not (runtime / socket).is_socket():
+                if compositor.poll() is not None or time.monotonic() >= deadline:
+                    details = log.read_text(errors="replace") if log.exists() else ""
+                    raise RuntimeError(f"Weston did not start. {details}")
+                time.sleep(0.1)
+            app_environment = dict(compositor_environment, WAYLAND_DISPLAY=socket)
+            app_environment.pop("DISPLAY", None)
+            run_accessibility_check(executable, repository, marker, app_environment)
+        finally:
+            compositor.terminate()
+            try:
+                compositor.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                compositor.kill()
+
+
 def cleanup_package_directory(directory):
     for attempt in range(6):
         try:
@@ -184,9 +224,12 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--launch-check", action="store_true")
     parser.add_argument("--accessibility-check", action="store_true")
+    parser.add_argument("--wayland-check", action="store_true")
     options = parser.parse_args()
     if options.accessibility_check and (sys.platform != "linux" or not options.launch_check):
         parser.error("--accessibility-check requires a Linux --launch-check")
+    if options.wayland_check and not options.accessibility_check:
+        parser.error("--wayland-check requires --accessibility-check")
     with (PACKAGE_DIR.parent / "Cargo.toml").open("rb") as manifest:
         version = tomllib.load(manifest)["package"]["version"]
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
@@ -213,12 +256,9 @@ def main():
                 environment = dict(os.environ, GSETTINGS_BACKEND="memory")
                 environment.pop("AT_SPI_BUS_ADDRESS", None)
                 environment.pop("WAYLAND_DISPLAY", None)
-                subprocess.run(
-                    ["dbus-run-session", "--", "/usr/bin/python3",
-                     PACKAGE_DIR / "check-accessibility.py", executable, repository, marker],
-                    env=environment,
-                    check=True, timeout=60,
-                )
+                run_accessibility_check(executable, repository, marker, environment)
+                if options.wayland_check:
+                    run_wayland_check(executable, repository, marker, environment)
             linux_checks = (
                 ", terminal detach and return, and two-repository decision recovery"
                 if sys.platform == "linux" else ""
