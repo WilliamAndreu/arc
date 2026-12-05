@@ -183,7 +183,10 @@ def main():
     parser.add_argument("--binary-dir", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--launch-check", action="store_true")
+    parser.add_argument("--accessibility-check", action="store_true")
     options = parser.parse_args()
+    if options.accessibility_check and (sys.platform != "linux" or not options.launch_check):
+        parser.error("--accessibility-check requires a Linux --launch-check")
     with (PACKAGE_DIR.parent / "Cargo.toml").open("rb") as manifest:
         version = tomllib.load(manifest)["package"]["version"]
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
@@ -206,6 +209,16 @@ def main():
                 create_workspace_fixture(temporary, "companion")
             run_workspace_check(executable, repository, marker, "--smoke-launch", "Arc workspace verified")
             run_workspace_check(executable, repository, marker, "--smoke-recover", "Arc workspace recovered")
+            if options.accessibility_check:
+                environment = dict(os.environ, GSETTINGS_BACKEND="memory")
+                environment.pop("AT_SPI_BUS_ADDRESS", None)
+                environment.pop("WAYLAND_DISPLAY", None)
+                subprocess.run(
+                    ["dbus-run-session", "--", "/usr/bin/python3",
+                     PACKAGE_DIR / "check-accessibility.py", executable, repository, marker],
+                    env=environment,
+                    check=True, timeout=60,
+                )
             linux_checks = (
                 ", terminal detach and return, and two-repository decision recovery"
                 if sys.platform == "linux" else ""
