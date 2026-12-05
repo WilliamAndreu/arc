@@ -79,6 +79,11 @@ def check_workspace(pid):
             " ".join((item.get_name() or "").split()) == line
             for item in descendants(project_frame())
         ))
+    click("Compare with disk", project_frame)
+    wait_for("the disk snapshot", lambda: any(
+        item.get_name() == "Changes against the disk snapshot"
+        for item in descendants(project_frame())
+    ))
     click("Close project window", project_frame)
     check_frames(1)
     click("Open project window")
@@ -87,7 +92,8 @@ def check_workspace(pid):
 
 def main():
     executable, repository, marker = map(Path, sys.argv[1:])
-    data = marker.parent / "accessibility-data"
+    session = "wayland" if "WAYLAND_DISPLAY" in os.environ else "x11"
+    data = marker.parent / f"accessibility-{session}-data"
     app_data = data / "arc"
     app_data.mkdir(parents=True)
     shutil.copyfile(marker.with_suffix(".data") / "workspace.db", app_data / "workspace.db")

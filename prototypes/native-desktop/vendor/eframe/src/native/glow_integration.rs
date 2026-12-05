@@ -90,6 +90,7 @@ struct GlutinWindowContext {
     accesskit_proxy: Option<EventLoopProxy<UserEvent>>,
 
     swap_interval: glutin::surface::SwapInterval,
+    wayland_frame_callbacks: bool,
     gl_config: glutin::config::Config,
 
     max_texture_side: Option<usize>,
@@ -665,6 +666,7 @@ impl GlowWinitRunning<'_> {
             viewports,
             current_gl_context,
             not_current_gl_context,
+            wayland_frame_callbacks,
             ..
         } = &mut *glutin;
 
@@ -749,6 +751,12 @@ impl GlowWinitRunning<'_> {
                     )
                 })?;
 
+                // Keep the root eligible for a redraw while a child can cover it.
+                if *wayland_frame_callbacks
+                    && (viewport_id != ViewportId::ROOT || viewport_output.len() == 1)
+                {
+                    window.pre_present_notify();
+                }
                 gl_surface.swap_buffers(context)?;
                 frame_timer.resume();
             }
@@ -964,7 +972,14 @@ impl GlutinWindowContext {
             crate::HardwareAcceleration::Preferred => None,
             crate::HardwareAcceleration::Off => Some(false),
         };
-        let swap_interval = if native_options.vsync {
+        // An EGL swap can wait for an occluded Wayland surface's frame callback,
+        // blocking the event loop and every other viewport. Let winit pace redraws.
+        #[cfg(all(target_os = "linux", feature = "wayland"))]
+        let wayland_frame_callbacks = native_options.vsync
+            && winit::platform::wayland::ActiveEventLoopExtWayland::is_wayland(event_loop);
+        #[cfg(not(all(target_os = "linux", feature = "wayland")))]
+        let wayland_frame_callbacks = false;
+        let swap_interval = if native_options.vsync && !wayland_frame_callbacks {
             glutin::surface::SwapInterval::Wait(NonZeroU32::MIN)
         } else {
             glutin::surface::SwapInterval::DontWait
@@ -1122,6 +1137,7 @@ impl GlutinWindowContext {
             #[cfg(all(feature = "accesskit", target_os = "linux"))]
             accesskit_proxy: None,
             swap_interval,
+            wayland_frame_callbacks,
             gl_config,
             current_gl_context: None,
             not_current_gl_context,
@@ -1572,6 +1588,7 @@ fn render_immediate_viewport(
         current_gl_context,
         not_current_gl_context,
         viewports,
+        wayland_frame_callbacks,
         ..
     } = &mut *glutin;
 
@@ -1618,6 +1635,9 @@ fn render_immediate_viewport(
 
     {
         profiling::scope!("swap_buffers");
+        if *wayland_frame_callbacks {
+            window.pre_present_notify();
+        }
         if let Err(err) = gl_surface.swap_buffers(current_gl_context) {
             log::error!("swap_buffers failed: {err}");
         }
