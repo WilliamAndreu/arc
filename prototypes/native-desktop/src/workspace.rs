@@ -6,13 +6,16 @@ use arc_workspace::integrations::jira::IssueTarget;
 use arc_workspace::storage::{SavedDecision, SavedVerification, WorkItemId, WorkItemStore};
 use arc_workspace::WorkItem;
 use eframe::egui;
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::Arc;
 use std::thread;
 
 pub struct Workspace {
     commands: SyncSender<Request>,
+    review_sequence: Cell<u64>,
     pub events: Receiver<Result<WorkspaceEvent, String>>,
 }
 
@@ -21,8 +24,8 @@ pub enum WorkspaceEvent {
     TrustCandidate { root: PathBuf, attach: bool },
     Attached(RepositoryStatus),
     Inspected(RepositoryStatus),
-    ChangedFiles(PathBuf, Result<Vec<ChangedFile>, String>),
-    FileTree(PathBuf, Result<FileTree, String>),
+    ChangedFiles(PathBuf, Result<Arc<[ChangedFile]>, String>),
+    FileTree(PathBuf, Result<Arc<FileTree>, String>),
     Activity(Box<[u32; 84]>),
     VerificationAttention(Result<Vec<SavedVerification>, String>),
     JiraLink(Result<Option<IssueTarget>, String>),
@@ -74,7 +77,7 @@ impl Workspace {
         thread::spawn(move || {
             let mut notify = |event| {
                 let result = events.send(event);
-                context.request_repaint();
+                context.request_repaint_of(egui::ViewportId::ROOT);
                 result.is_ok()
             };
             if let Err(message) = run(requests, &mut notify, data_directory) {
@@ -83,6 +86,7 @@ impl Workspace {
         });
         Self {
             commands,
+            review_sequence: Cell::new(0),
             events: updates,
         }
     }
@@ -114,8 +118,11 @@ impl Workspace {
         self.send(Request::Browse(root))
     }
 
-    pub fn review_base(&self, id: u64, root: PathBuf, path: PathBuf) -> Result<(), String> {
-        self.send(Request::ReviewBase(id, root, path))
+    pub fn review_base(&self, root: PathBuf, path: PathBuf) -> Result<u64, String> {
+        let id = self.review_sequence.get() + 1;
+        self.send(Request::ReviewBase(id, root, path))?;
+        self.review_sequence.set(id);
+        Ok(id)
     }
 
     pub fn compare_disk(&self, id: u64, path: PathBuf) -> Result<(), String> {
@@ -263,6 +270,7 @@ fn run(
             Request::Review(root) => {
                 let result = trusted_root(&trusted, &root)
                     .and_then(git::changed_files)
+                    .map(Arc::from)
                     .map_err(|error| error.to_string());
                 Ok(WorkspaceEvent::ChangedFiles(root, result))
             }
@@ -270,7 +278,8 @@ fn run(
                 let result = trusted_root(&trusted, &root)
                     .and_then(git::repository_files)
                     .map_err(|error| error.to_string())
-                    .and_then(FileTree::from_paths);
+                    .and_then(FileTree::from_paths)
+                    .map(Arc::new);
                 Ok(WorkspaceEvent::FileTree(root, result))
             }
             Request::LoadDecisions => Ok(WorkspaceEvent::Decisions(

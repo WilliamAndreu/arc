@@ -9,6 +9,7 @@ mod github_review;
 mod home;
 mod jira_issue;
 mod project_rules;
+mod project_window;
 #[cfg(target_os = "linux")]
 mod prometheus_login;
 mod prometheus_preflight;
@@ -33,11 +34,13 @@ use file_tree::FileTree;
 use find::FindInFile;
 use github_review::RemoteReview;
 use jira_issue::JiraIssue;
+use project_window::{ProjectWindow, SessionAction};
 use prometheus_preflight::PrometheusPreflight;
 use prometheus_report::PrometheusReport;
 use similar::{ChangeTag, TextDiff};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 use syntax::SyntaxHighlighting;
 use terminal::Terminal;
@@ -142,6 +145,7 @@ struct ArcDesktop {
     document: Option<Document>,
     terminals: HashMap<PathBuf, Terminal>,
     detached_terminal: Option<PathBuf>,
+    project_window: Option<ProjectWindow>,
     workspace: Workspace,
     repository_path: String,
     repositories: Vec<PathBuf>,
@@ -150,8 +154,8 @@ struct ArcDesktop {
     trust_focus: DialogFocus,
     repository_status: Option<RepositoryStatus>,
     file_panel: Option<FilePanel>,
-    changed_files: Option<Result<Vec<ChangedFile>, String>>,
-    file_tree: Option<Result<FileTree, String>>,
+    changed_files: Option<Result<Arc<[ChangedFile]>, String>>,
+    file_tree: Option<Result<Arc<FileTree>, String>>,
     terminal_focused: bool,
     launch_assistant: Option<Assistant>,
     resume_assistant: bool,
@@ -193,6 +197,7 @@ impl ArcDesktop {
             document: None,
             terminals: HashMap::new(),
             detached_terminal: None,
+            project_window: None,
             workspace: Workspace::start(context.clone(), data_directory),
             repository_path: String::new(),
             repositories: Vec::new(),
@@ -274,13 +279,14 @@ impl ArcDesktop {
                 self.diff_base = DiffBase::Opening;
                 self.disk_comparison = None;
                 if matches!(source, OpenSource::Review) {
-                    self.review_request_id += 1;
-                    self.diff_base = match self.workspace.review_base(
-                        self.review_request_id,
-                        self.project.clone(),
-                        path.to_path_buf(),
-                    ) {
-                        Ok(()) => DiffBase::Loading,
+                    self.diff_base = match self
+                        .workspace
+                        .review_base(self.project.clone(), path.to_path_buf())
+                    {
+                        Ok(id) => {
+                            self.review_request_id = id;
+                            DiffBase::Loading
+                        }
                         Err(error) => DiffBase::Unavailable(error),
                     };
                 }
@@ -429,11 +435,25 @@ impl ArcDesktop {
                     self.decisions.saved(result, &self.workspace);
                 }
                 Ok(WorkspaceEvent::ChangedFiles(root, result)) => {
+                    if let Some(window) = self
+                        .project_window
+                        .as_mut()
+                        .filter(|window| window.root == root)
+                    {
+                        window.changed_files = Some(result.clone());
+                    }
                     if root == self.project {
                         self.changed_files = Some(result);
                     }
                 }
                 Ok(WorkspaceEvent::FileTree(root, result)) => {
+                    if let Some(window) = self
+                        .project_window
+                        .as_mut()
+                        .filter(|window| window.root == root)
+                    {
+                        window.file_tree = Some(result.clone());
+                    }
                     if root == self.project {
                         self.file_tree = Some(result);
                     }
@@ -453,7 +473,11 @@ impl ArcDesktop {
                         self.update_diff();
                     }
                 }
-                Ok(WorkspaceEvent::ReviewBase(..)) => {}
+                Ok(WorkspaceEvent::ReviewBase(id, result)) => {
+                    if let Some(window) = &mut self.project_window {
+                        window.review_loaded(id, result);
+                    }
+                }
                 Ok(WorkspaceEvent::VerificationLoaded(project, result)) => {
                     if let Ok(snapshot) = &result {
                         if snapshot.status.root == self.project {
@@ -592,53 +616,14 @@ impl ArcDesktop {
         });
         ui.separator();
 
-        let Some(result) = &self.changed_files else {
-            ui.label("Reading Git status…");
-            return;
-        };
-        let files = match result {
-            Ok(files) if files.is_empty() => {
-                ui.label("No local changes");
-                return;
-            }
-            Ok(files) => files,
-            Err(error) => {
-                ui.label(error);
-                return;
-            }
-        };
-
-        let mut selected = None;
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for file in files {
-                let path = file.path.to_string_lossy();
-                let deleted = file.worktree_status == b'D'
-                    || (file.index_status == b'D' && file.worktree_status == b' ');
-                let status = match (file.index_status, file.worktree_status) {
-                    _ if deleted => "Deleted",
-                    (b'?', b'?') => "Untracked",
-                    (b' ', _) => "Unstaged",
-                    (_, b' ') => "Staged",
-                    _ => "Index and working tree",
-                };
-                let response = ui
-                    .add_enabled(
-                        !deleted,
-                        egui::Button::new(format!("{status} · {path}")).truncate(),
-                    )
-                    .on_hover_text(path.as_ref())
-                    .on_disabled_hover_text(path.as_ref());
-                if response.clicked() {
-                    selected = Some(file.path.clone());
-                }
-            }
-        });
+        let selected = draw_changed_files(ui, self.changed_files.as_ref());
         if let Some(path) = selected {
             self.open_file(&path, OpenSource::Review);
         }
     }
 
     fn show_terminal(&mut self, ui: &mut egui::Ui) {
+        let terminal_in_secondary = self.terminal_in_secondary_window();
         ui.horizontal_wrapped(|ui| {
             let terminal_label = ui.label(RichText::new("Terminal").strong().size(15.0));
             if let Some(terminal) = self.terminals.get_mut(&self.project) {
@@ -650,7 +635,7 @@ impl ArcDesktop {
                     if let Some(pid) = terminal.process_id() {
                         ui.label(format!("PID {pid}"));
                     }
-                    if self.detached_terminal.as_ref() != Some(&self.project) {
+                    if !terminal_in_secondary {
                         ui.label("F6 to leave terminal focus");
                     }
                     false
@@ -674,7 +659,21 @@ impl ArcDesktop {
                             egui::ViewportCommand::Focus,
                         );
                     }
+                } else if self
+                    .project_window
+                    .as_ref()
+                    .is_some_and(|window| window.root == self.project)
+                {
+                    if ui.button("Focus project window").clicked() {
+                        if let Some(window) = &self.project_window {
+                            ui.ctx().send_viewport_cmd_to(
+                                window.viewport(),
+                                egui::ViewportCommand::Focus,
+                            );
+                        }
+                    }
                 } else if self.detached_terminal.is_none()
+                    && self.project_window.is_none()
                     && !exited
                     && ui.button("Detach terminal").clicked()
                 {
@@ -797,10 +796,62 @@ impl ArcDesktop {
             }
         });
         self.terminal_focused = false;
-        if self.detached_terminal.as_ref() != Some(&self.project) {
+        if !self.terminal_in_secondary_window() {
             if let Some(terminal) = self.terminals.get(&self.project) {
                 draw_terminal(ui, terminal, &mut self.terminal_focused, &mut self.message);
             }
+        }
+    }
+
+    fn terminal_in_secondary_window(&self) -> bool {
+        self.detached_terminal.as_ref() == Some(&self.project)
+            || self
+                .project_window
+                .as_ref()
+                .is_some_and(|window| window.root == self.project)
+    }
+
+    fn show_project_window(&mut self, context: &egui::Context) {
+        let Some(window) = &mut self.project_window else {
+            return;
+        };
+        let title = window.root.file_name().unwrap_or(window.root.as_os_str());
+        let (close, action) = context.show_viewport_immediate(
+            window.viewport(),
+            egui::ViewportBuilder::default()
+                .with_title(format!("Arc Project · {}", title.to_string_lossy()))
+                .with_inner_size([900.0, 620.0])
+                .with_min_inner_size([570.0, 400.0]),
+            |ui, class| {
+                if class != egui::ViewportClass::EmbeddedWindow
+                    && ui.input(|input| input.viewport().close_requested())
+                {
+                    return (true, None);
+                }
+                window.show(
+                    ui,
+                    &self.workspace,
+                    self.terminals.get(&window.root),
+                    self.terminals.len() < MAX_OPEN_TERMINALS,
+                )
+            },
+        );
+        if close {
+            self.project_window = None;
+            context.request_repaint();
+        } else if let Some(action) = action {
+            match action {
+                SessionAction::Start => match Terminal::start(&window.root, context.clone()) {
+                    Ok(terminal) => {
+                        self.terminals.insert(window.root.clone(), terminal);
+                    }
+                    Err(error) => window.message = Some(error),
+                },
+                SessionAction::Stop => {
+                    self.terminals.remove(&window.root);
+                }
+            }
+            context.request_repaint();
         }
     }
 
@@ -925,6 +976,77 @@ fn draw_terminal(
                 }
             }
         });
+}
+
+fn draw_changed_files(
+    ui: &mut egui::Ui,
+    result: Option<&Result<Arc<[ChangedFile]>, String>>,
+) -> Option<PathBuf> {
+    let Some(result) = result else {
+        ui.label("Reading Git status…");
+        return None;
+    };
+    let files = match result {
+        Ok(files) if files.is_empty() => {
+            ui.label("No local changes");
+            return None;
+        }
+        Ok(files) => files,
+        Err(error) => {
+            ui.label(error);
+            return None;
+        }
+    };
+
+    let mut selected = None;
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        for file in files.iter() {
+            let path = file.path.to_string_lossy();
+            let deleted = file.worktree_status == b'D'
+                || (file.index_status == b'D' && file.worktree_status == b' ');
+            let status = match (file.index_status, file.worktree_status) {
+                _ if deleted => "Deleted",
+                (b'?', b'?') => "Untracked",
+                (b' ', _) => "Unstaged",
+                (_, b' ') => "Staged",
+                _ => "Index and working tree",
+            };
+            let response = ui
+                .add_enabled(
+                    !deleted,
+                    egui::Button::new(format!("{status} · {path}")).truncate(),
+                )
+                .on_hover_text(path.as_ref())
+                .on_disabled_hover_text(path.as_ref());
+            if response.clicked() {
+                selected = Some(file.path.clone());
+            }
+        }
+    });
+    selected
+}
+
+fn draw_diff(ui: &mut egui::Ui, diff: &[(ChangeTag, String)]) {
+    egui::ScrollArea::both().id_salt("diff").show(ui, |ui| {
+        if !diff.iter().any(|(tag, _)| *tag != ChangeTag::Equal) {
+            ui.label("No changes.");
+        } else {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for (tag, text) in diff {
+                let (prefix, color) = match tag {
+                    ChangeTag::Delete => ("Removed:", Color32::from_rgb(249, 166, 161)),
+                    ChangeTag::Insert => ("Added:", Color32::from_rgb(151, 224, 182)),
+                    ChangeTag::Equal => ("", Color32::from_gray(175)),
+                };
+                let line = text.trim_end_matches(['\r', '\n']);
+                ui.label(
+                    RichText::new(format!("{prefix:<9}{line}"))
+                        .monospace()
+                        .color(color),
+                );
+            }
+        }
+    });
 }
 
 impl eframe::App for ArcDesktop {
@@ -1073,6 +1195,13 @@ impl eframe::App for ArcDesktop {
                         if ui.button("Refresh Git").clicked() {
                             self.message = self.workspace.inspect(self.project.clone()).err();
                         }
+                        if self.project_window.is_none()
+                            && self.detached_terminal.is_none()
+                            && ui.button("Open project window").clicked()
+                        {
+                            self.project_window =
+                                Some(ProjectWindow::new(self.project.clone(), &self.workspace));
+                        }
                     } else if self.repositories.contains(&self.project) {
                         let trust = ui.button("Trust repository");
                         if trust.clicked() {
@@ -1121,18 +1250,17 @@ impl eframe::App for ArcDesktop {
                 }
                 ui.add_space(5.0);
             });
-        let terminal_panel = if self.terminals.contains_key(&self.project)
-            && self.detached_terminal.as_ref() != Some(&self.project)
-        {
-            let max_height = (ui.available_height() * 0.45).max(152.0);
-            egui::Panel::bottom("terminal-open")
-                .resizable(true)
-                .default_size(222.0)
-                .min_size(152.0)
-                .max_size(max_height)
-        } else {
-            egui::Panel::bottom("terminal-closed").resizable(false)
-        };
+        let terminal_panel =
+            if self.terminals.contains_key(&self.project) && !self.terminal_in_secondary_window() {
+                let max_height = (ui.available_height() * 0.45).max(152.0);
+                egui::Panel::bottom("terminal-open")
+                    .resizable(true)
+                    .default_size(222.0)
+                    .min_size(152.0)
+                    .max_size(max_height)
+            } else {
+                egui::Panel::bottom("terminal-closed").resizable(false)
+            };
         terminal_panel
             .frame(theme::chrome())
             .show_inside(ui, |ui| self.show_terminal(ui));
@@ -1367,32 +1495,7 @@ impl eframe::App for ArcDesktop {
                                 }
                             }
                         }
-                        egui::ScrollArea::both()
-                            .id_salt("diff")
-                            .show(&mut panes[1], |ui| {
-                                if !self.diff.iter().any(|(tag, _)| *tag != ChangeTag::Equal) {
-                                    ui.label("No changes.");
-                                } else {
-                                    ui.spacing_mut().item_spacing.y = 0.0;
-                                    for (tag, text) in &self.diff {
-                                        let (prefix, color) = match tag {
-                                            ChangeTag::Delete => {
-                                                ("Removed:", Color32::from_rgb(249, 166, 161))
-                                            }
-                                            ChangeTag::Insert => {
-                                                ("Added:", Color32::from_rgb(151, 224, 182))
-                                            }
-                                            ChangeTag::Equal => ("", Color32::from_gray(175)),
-                                        };
-                                        let line = text.trim_end_matches(['\r', '\n']);
-                                        ui.label(
-                                            RichText::new(format!("{prefix:<9}{line}"))
-                                                .monospace()
-                                                .color(color),
-                                        );
-                                    }
-                                }
-                            });
+                        draw_diff(&mut panes[1], &self.diff);
                     });
                     if save_over_disk {
                         if let Some(DiskComparison::Ready(disk)) = &self.disk_comparison {
@@ -1423,6 +1526,7 @@ impl eframe::App for ArcDesktop {
         if !self.confirm_close {
             self.show_repository_trust(&context);
         }
+        self.show_project_window(&context);
         self.show_detached_terminal(&context);
     }
 }
