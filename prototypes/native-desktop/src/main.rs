@@ -180,7 +180,6 @@ struct ArcDesktop {
     find: FindInFile,
     syntax: SyntaxHighlighting,
     disk_comparison: Option<DiskComparison>,
-    disk_request_id: u64,
 }
 
 impl ArcDesktop {
@@ -232,7 +231,6 @@ impl ArcDesktop {
             find: FindInFile::default(),
             syntax: SyntaxHighlighting::default(),
             disk_comparison: None,
-            disk_request_id: 0,
         }
     }
 
@@ -304,16 +302,10 @@ impl ArcDesktop {
 
     fn compare_disk(&mut self) {
         if let Some(document) = &self.document {
-            self.disk_request_id += 1;
-            self.disk_comparison = Some(
-                match self
-                    .workspace
-                    .compare_disk(self.disk_request_id, document.path.clone())
-                {
-                    Ok(()) => DiskComparison::Loading(self.disk_request_id),
-                    Err(error) => DiskComparison::Unavailable(error),
-                },
-            );
+            self.disk_comparison = Some(match self.workspace.compare_disk(document.path.clone()) {
+                Ok(id) => DiskComparison::Loading(id),
+                Err(error) => DiskComparison::Unavailable(error),
+            });
             self.update_diff();
         }
     }
@@ -513,6 +505,8 @@ impl ArcDesktop {
                             Err(error) => DiskComparison::Unavailable(error),
                         });
                         self.update_diff();
+                    } else if let Some(window) = &mut self.project_window {
+                        window.disk_loaded(id, result);
                     }
                 }
                 Err(message) => self.message = Some(message),
