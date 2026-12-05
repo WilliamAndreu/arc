@@ -38,3 +38,18 @@ Each background shell produced 80 lines over the latency workload. The file coun
 During the following 60-second run, each background shell produced about 1,100 lines, or about 18 lines per second. RSS was sampled every five seconds from `/proc/<pid>/smaps_rollup`. Across 13 samples, Arc stayed at 118.2 MiB and the four direct shell processes summed to 8.3 MiB at the reported precision. The combined sampled RSS was 126.5 MiB. This sum includes shared pages counted by each process and excludes Xvfb, the driver, and transient `sleep` processes.
 
 Both interactions were below the 50 ms target under this workload. The sustained run describes one window over one minute. The two-window workload, resource release when closing a view, long-duration behavior, and validation on the reference machine remain open.
+
+## Concurrent terminal output with a secondary project window
+
+Measured the optimized Debian package from the tree at `669ee73`. The package SHA-256 was `3cfd2f4a298ebe2f2b578831749fa14ecb84c255b3c76bc680ffebcbb433e938`. The measurement reused the same Linux host, software-rendered Xvfb display, two pinned physical cores, 4 GiB cgroup limit, and disabled swap.
+
+The main and secondary project windows ran in one Arc process with four local shells. Three background shells produced output, including the shell visible in the secondary window. The driver verified that the secondary terminal's pixels changed and that all three background shells' line counters advanced during the latency trials. Each result uses 25 input events and a nearest-rank p95. The measured interactions took place in the main window.
+
+| Interaction | Median | p95 | Maximum |
+| --- | ---: | ---: | ---: |
+| Type one character in the foreground shell | 32.7 ms | 44.3 ms | 49.4 ms |
+| Alternate between Home and Decisions | 23.2 ms | 28.5 ms | 29.4 ms |
+
+Over the following minute, each background shell produced about 1,113 lines. Across 13 RSS samples at five-second intervals, Arc stayed at 120.7 MiB and the four direct shell processes summed to 8.3 MiB. The 129.0 MiB sum includes shared pages counted by each process and excludes the display server, driver, and transient `sleep` processes.
+
+A native close request removed the secondary window and all four shell PIDs remained present. Arc RSS was still 120.7 MiB in the sample 600 ms after closing the window. Resource reclamation beyond window removal, repeated close cycles, and validation on the reference machine remain unmeasured. The secondary project view supports browsing and reviewing in read-only mode, so this run does not cover two editable windows.
