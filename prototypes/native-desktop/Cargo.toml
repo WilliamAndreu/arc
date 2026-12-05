@@ -22,3 +22,4 @@ wgpu = { version = "29.0", default-features = false, features = ["dx12", "std", 
 
 [patch.crates-io]
 eframe = { path = "vendor/eframe" }
+accesskit_atspi_common = { path = "vendor/accesskit-atspi-common" }

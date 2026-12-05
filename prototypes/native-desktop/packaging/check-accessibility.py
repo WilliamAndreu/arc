@@ -6,11 +6,12 @@ import shutil
 import subprocess
 import sys
 import time
+from xml.etree import ElementTree
 
 import gi
 
 gi.require_version("Atspi", "2.0")
-from gi.repository import Atspi
+from gi.repository import Atspi, Gio, GLib
 
 
 def descendants(node):
@@ -28,6 +29,42 @@ def wait_for(description, check):
             return result
         time.sleep(0.1)
     raise RuntimeError(f"AT-SPI did not expose {description}")
+
+
+def adapter_paths(pid):
+    def call(bus, destination, path, interface, method, parameters=None):
+        return bus.call_sync(
+            destination, path, interface, method, parameters, None,
+            Gio.DBusCallFlags.NONE, 2000,
+        ).unpack()[0]
+
+    session = Gio.bus_get_sync(Gio.BusType.SESSION)
+    address = call(session, "org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus", "GetAddress")
+    bus = Gio.DBusConnection.new_for_address_sync(
+        address, Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT
+        | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION, None,
+    )
+
+    def bus_daemon(method, parameters=None):
+        return call(bus, "org.freedesktop.DBus", "/org/freedesktop/DBus",
+                    "org.freedesktop.DBus", method, parameters)
+
+    name = next(
+        name for name in bus_daemon("ListNames") if name.startswith(":")
+        and bus_daemon("GetConnectionUnixProcessID", GLib.Variant("(s)", (name,))) == pid
+    )
+
+    def children(path):
+        xml = call(bus, name, path, "org.freedesktop.DBus.Introspectable", "Introspect")
+        return {node.attrib["name"] for node in ElementTree.fromstring(xml).findall("node")}
+
+    def paths():
+        root = "/org/a11y/atspi/accessible"
+        # zbus can retain empty parents after removing every exported object.
+        return {adapter for adapter in children(root)
+                if adapter.isdecimal() and children(f"{root}/{adapter}")}
+
+    return paths
 
 
 def check_workspace(pid):
@@ -70,6 +107,8 @@ def check_workspace(pid):
     check_frames(1)
     click("Trust repository")
     click("Trust and inspect")
+    paths = adapter_paths(pid)
+    main_paths = paths()
     click("Open project window")
     check_frames(2)
     click("Changes", project_frame)
@@ -84,10 +123,16 @@ def check_workspace(pid):
         item.get_name() == "Changes against the disk snapshot"
         for item in descendants(project_frame())
     ))
+    wait_for("the secondary adapter on D-Bus", lambda: paths() > main_paths)
     click("Close project window", project_frame)
     check_frames(1)
+    wait_for("removal of the secondary accessibility objects", lambda: paths() == main_paths)
     click("Open project window")
     check_frames(2)
+    wait_for("the reopened adapter on D-Bus", lambda: paths() > main_paths)
+    click("Close project window", project_frame)
+    check_frames(1)
+    wait_for("removal of the reopened accessibility objects", lambda: paths() == main_paths)
 
 
 def main():
