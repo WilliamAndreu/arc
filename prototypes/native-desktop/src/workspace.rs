@@ -15,7 +15,7 @@ use std::thread;
 
 pub struct Workspace {
     commands: SyncSender<Request>,
-    review_sequence: Cell<u64>,
+    document_sequence: Cell<u64>,
     pub events: Receiver<Result<WorkspaceEvent, String>>,
 }
 
@@ -86,7 +86,7 @@ impl Workspace {
         });
         Self {
             commands,
-            review_sequence: Cell::new(0),
+            document_sequence: Cell::new(0),
             events: updates,
         }
     }
@@ -119,14 +119,17 @@ impl Workspace {
     }
 
     pub fn review_base(&self, root: PathBuf, path: PathBuf) -> Result<u64, String> {
-        let id = self.review_sequence.get() + 1;
+        let id = self.document_sequence.get() + 1;
         self.send(Request::ReviewBase(id, root, path))?;
-        self.review_sequence.set(id);
+        self.document_sequence.set(id);
         Ok(id)
     }
 
-    pub fn compare_disk(&self, id: u64, path: PathBuf) -> Result<(), String> {
-        self.send(Request::CompareDisk(id, path))
+    pub fn compare_disk(&self, path: PathBuf) -> Result<u64, String> {
+        let id = self.document_sequence.get() + 1;
+        self.send(Request::CompareDisk(id, path))?;
+        self.document_sequence.set(id);
+        Ok(id)
     }
 
     pub fn load_verification(&self, project: PathBuf) -> Result<(), String> {

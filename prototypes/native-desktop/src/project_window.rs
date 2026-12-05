@@ -2,6 +2,7 @@ use crate::document::Document;
 use crate::file_tree::FileTree;
 use crate::terminal::Terminal;
 use crate::workspace::{ReviewBase, Workspace};
+use crate::DiskComparison;
 use arc_workspace::git::ChangedFile;
 use eframe::egui;
 use similar::{ChangeTag, TextDiff};
@@ -25,6 +26,7 @@ pub struct ProjectWindow {
     close_focus: crate::DialogFocus,
     review_request: Option<u64>,
     revision: Option<String>,
+    disk_comparison: Option<DiskComparison>,
     diff: Vec<(ChangeTag, String)>,
     pub message: Option<String>,
 }
@@ -42,6 +44,7 @@ impl ProjectWindow {
             close_focus: crate::DialogFocus::default(),
             review_request: None,
             revision: None,
+            disk_comparison: None,
             diff: Vec::new(),
             message: None,
         }
@@ -79,11 +82,75 @@ impl ProjectWindow {
         Ok(())
     }
 
+    pub fn disk_loaded(&mut self, id: u64, result: Result<String, String>) {
+        if matches!(self.disk_comparison, Some(DiskComparison::Loading(pending)) if id == pending) {
+            self.disk_comparison = Some(match result {
+                Ok(text) => DiskComparison::Ready(text),
+                Err(error) => DiskComparison::Unavailable(error),
+            });
+            self.update_diff();
+        }
+    }
+
+    fn show_disk_controls(&mut self, ui: &mut egui::Ui, workspace: &Workspace) {
+        let Some(document) = &mut self.document else {
+            return;
+        };
+        let mut refresh_diff = false;
+        ui.horizontal_wrapped(|ui| {
+            let label = if self.disk_comparison.is_some() {
+                "Refresh disk"
+            } else {
+                "Compare with disk"
+            };
+            if ui
+                .add_enabled(
+                    !matches!(self.disk_comparison, Some(DiskComparison::Loading(_))),
+                    egui::Button::new(label),
+                )
+                .clicked()
+            {
+                self.disk_comparison = Some(match workspace.compare_disk(document.path.clone()) {
+                    Ok(id) => DiskComparison::Loading(id),
+                    Err(error) => DiskComparison::Unavailable(error),
+                });
+                refresh_diff = true;
+            }
+            if self.disk_comparison.is_some() && ui.button("Return to review diff").clicked() {
+                self.disk_comparison = None;
+                refresh_diff = true;
+            } else if let Some(DiskComparison::Ready(disk)) = &self.disk_comparison {
+                if document.dirty()
+                    && *disk != document.saved
+                    && ui.button("Save over compared version").clicked()
+                {
+                    self.message = document
+                        .save_over_snapshot(disk)
+                        .err()
+                        .map(|error| error.to_string());
+                    if self.message.is_none() {
+                        self.disk_comparison = None;
+                        refresh_diff = true;
+                    }
+                }
+            }
+        });
+        if refresh_diff {
+            self.update_diff();
+        }
+    }
+
     fn update_diff(&mut self) {
         if let Some(document) = &self.document {
             self.diff = TextDiff::configure()
                 .timeout(Duration::from_millis(20))
-                .diff_lines(&document.original, &document.text)
+                .diff_lines(
+                    match &self.disk_comparison {
+                        Some(DiskComparison::Ready(text)) => text,
+                        _ => &document.original,
+                    },
+                    &document.text,
+                )
                 .iter_all_changes()
                 .map(|change| (change.tag(), change.value().to_owned()))
                 .collect();
@@ -140,6 +207,7 @@ impl ProjectWindow {
         self.message = None;
         self.review_request = None;
         self.revision = None;
+        self.disk_comparison = None;
         self.diff.clear();
         match Document::open_in_repository(&self.root, &path) {
             Ok(document) => {
@@ -263,6 +331,7 @@ impl ProjectWindow {
         egui::CentralPanel::default()
             .frame(crate::theme::content())
             .show_inside(ui, |ui| {
+                self.show_disk_controls(ui, workspace);
                 let Some(document) = &mut self.document else {
                     ui.label("Choose a file to edit or review.");
                     return;
@@ -273,11 +342,6 @@ impl ProjectWindow {
                     .unwrap_or_default()
                     .to_string_lossy();
                 ui.heading(name.as_ref());
-                if let Some(revision) = &self.revision {
-                    ui.label(format!("Changes against commit {}", &revision[..12]));
-                } else if self.review_request.is_some() {
-                    ui.label("Reading Git revision…");
-                }
                 let changed = egui::ScrollArea::both()
                     .id_salt("project-editor")
                     .max_height(240.0)
@@ -296,10 +360,29 @@ impl ProjectWindow {
                 if changed {
                     self.update_diff();
                 }
-                if self.review_request.is_none() {
-                    ui.heading("Diff");
-                    crate::draw_diff(ui, &self.diff);
+                ui.heading("Diff");
+                match &self.disk_comparison {
+                    Some(DiskComparison::Ready(_)) => {
+                        ui.label("Changes against the disk snapshot");
+                    }
+                    Some(DiskComparison::Loading(_)) => {
+                        ui.label("Reading the file on disk…");
+                        return;
+                    }
+                    Some(DiskComparison::Unavailable(error)) => {
+                        ui.label(format!("Could not compare with disk. {error}"));
+                    }
+                    None => {
+                        if self.review_request.is_some() {
+                            ui.label("Reading Git revision…");
+                            return;
+                        }
+                        if let Some(revision) = &self.revision {
+                            ui.label(format!("Changes against commit {}", &revision[..12]));
+                        }
+                    }
                 }
+                crate::draw_diff(ui, &self.diff);
             });
         if close && self.dirty() {
             if native_close {
