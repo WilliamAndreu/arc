@@ -53,3 +53,24 @@ The main and secondary project windows ran in one Arc process with four local sh
 Over the following minute, each background shell produced about 1,113 lines. Across 13 RSS samples at five-second intervals, Arc stayed at 120.7 MiB and the four direct shell processes summed to 8.3 MiB. The 129.0 MiB sum includes shared pages counted by each process and excludes the display server, driver, and transient `sleep` processes.
 
 A native close request removed the secondary window and all four shell PIDs remained present. Arc RSS was still 120.7 MiB in the sample 600 ms after closing the window. Resource reclamation beyond window removal, repeated close cycles, and validation on the reference machine remain unmeasured. The secondary project view supports browsing and reviewing in read-only mode, so this run does not cover two editable windows.
+
+## Repeat with the editable secondary project window
+
+The optimized package for [PR #90](https://github.com/WilliamAndreu/arc/pull/90), from the tree at `7272803`, had SHA-256 `feefaffd759340c7626264a26b7fb3a02071225076d822f4592b6e7239c40f0b`. The two-window workload used the same host, two-core affinity, 4 GiB cgroup limit with swap disabled, and software-rendered Xvfb display.
+
+| Interaction | Median | p95 | Maximum |
+| --- | ---: | ---: | ---: |
+| Type one character in the foreground shell | 22.4 ms | 25.7 ms | 35.3 ms |
+| Alternate between Home and Decisions | 14.0 ms | 19.3 ms | 24.7 ms |
+
+All three background shells advanced during the 25 trials per interaction. Over the subsequent minute each background shell produced about 1,135 lines. Across 13 RSS samples at five-second intervals, Arc stayed at 120.9 MiB and the four direct shell processes summed to 8.3 MiB. All four shell PIDs survived a native close of the project window. Arc RSS was still 120.9 MiB 600 ms after closing.
+
+These measurements cover terminal input and pane switching on X11 in a build that supports editing in both windows. Editor typing, Wayland latency, and performance on the physical reference machine remain unmeasured.
+
+## Repeated project window open and close
+
+A separate X11 run reused the same optimized executable and resource limits with one idle shell. The AT-SPI driver opened the project window, started the shell, and closed the window once before sampling the 121.18 MiB baseline. It then opened and closed the window 25 times in the same process. Each reopened window exposed the running session's Stop session control, and the same shell PID survived every close.
+
+Arc RSS increased from 121.18 MiB at baseline to 122.09 MiB after the last close. Samples taken 250 ms after the session control appeared ranged from 121.24 to 122.08 MiB with the window open. Samples taken 350 ms after the window disappeared ranged from 121.24 to 122.09 MiB. This short run measures process RSS and native window lifecycle. Render allocations, X server memory, and whether RSS levels off over a longer run remain open.
+
+Two follow-up runs used zero shells. With the AT-SPI driver, closed-window RSS rose from 121.18 to 121.87 MiB over 25 cycles. With X11 input and native close messages on an isolated display where Arc could not connect to a session bus, closed-window RSS rose from 119.38 to 119.41 MiB over 25 cycles after warm-up. These observations prioritize the accessibility path for further investigation. The runs used different input and close mechanisms, so the difference does not identify a specific retained allocation.
