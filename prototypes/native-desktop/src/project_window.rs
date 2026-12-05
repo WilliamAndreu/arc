@@ -21,6 +21,8 @@ pub struct ProjectWindow {
     pub changed_files: Option<Result<Arc<[ChangedFile]>, String>>,
     changes: bool,
     document: Option<Document>,
+    close_requested: bool,
+    close_focus: crate::DialogFocus,
     review_request: Option<u64>,
     revision: Option<String>,
     diff: Vec<(ChangeTag, String)>,
@@ -36,6 +38,8 @@ impl ProjectWindow {
             changed_files: None,
             changes: false,
             document: None,
+            close_requested: false,
+            close_focus: crate::DialogFocus::default(),
             review_request: None,
             revision: None,
             diff: Vec::new(),
@@ -56,19 +60,83 @@ impl ProjectWindow {
             Ok(base) => {
                 self.revision = base.revision;
                 if let Some(document) = &mut self.document {
-                    self.diff = TextDiff::configure()
-                        .timeout(Duration::from_millis(20))
-                        .diff_lines(&base.text, &document.text)
-                        .iter_all_changes()
-                        .map(|change| (change.tag(), change.value().to_owned()))
-                        .collect();
+                    document.original = base.text;
                 }
+                self.update_diff();
             }
             Err(error) => self.message = Some(error),
         }
     }
 
+    pub fn dirty(&self) -> bool {
+        self.document.as_ref().is_some_and(Document::dirty)
+    }
+
+    pub fn save(&mut self) -> Result<(), String> {
+        if let Some(document) = self.document.as_mut().filter(|document| document.dirty()) {
+            document.save().map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+
+    fn update_diff(&mut self) {
+        if let Some(document) = &self.document {
+            self.diff = TextDiff::configure()
+                .timeout(Duration::from_millis(20))
+                .diff_lines(&document.original, &document.text)
+                .iter_all_changes()
+                .map(|change| (change.tag(), change.value().to_owned()))
+                .collect();
+        }
+    }
+
+    fn confirm_close(&mut self, context: &egui::Context) -> bool {
+        if !self.close_requested {
+            self.close_focus.restore_when_closed(context);
+            return false;
+        }
+        let title = "Unsaved project changes";
+        let opening = self.close_focus.begin(context);
+        let modal = egui::Modal::new(egui::Id::new("project-unsaved-close")).show(context, |ui| {
+            crate::name_dialog(ui, title);
+            ui.heading(title);
+            ui.label("Save your changes before closing the project window?");
+            if let Some(message) = &self.message {
+                ui.label(message);
+            }
+            ui.horizontal(|ui| {
+                let cancel = ui.button("Cancel");
+                if opening {
+                    cancel.request_focus();
+                }
+                if cancel.clicked() {
+                    self.close_requested = false;
+                }
+                if ui.button("Discard and close").clicked() {
+                    return true;
+                }
+                if ui.button("Save and close").clicked() {
+                    self.message = self.save().err();
+                    return !self.dirty();
+                }
+                false
+            })
+            .inner
+        });
+        if modal.should_close() {
+            self.close_requested = false;
+        }
+        if !self.close_requested {
+            self.close_focus.restore(context);
+        }
+        modal.inner
+    }
+
     fn open(&mut self, path: PathBuf, workspace: &Workspace) {
+        if self.dirty() {
+            self.message = Some("Save your changes before opening another file.".to_owned());
+            return;
+        }
         self.message = None;
         self.review_request = None;
         self.revision = None;
@@ -96,15 +164,22 @@ impl ProjectWindow {
         workspace: &Workspace,
         terminal: Option<&Terminal>,
         can_start: bool,
+        native_close: bool,
     ) -> (bool, Option<SessionAction>) {
-        let mut close = false;
+        let mut close = native_close;
         let mut action = None;
         egui::Panel::top("project-header")
             .frame(crate::theme::chrome())
             .show_inside(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(self.root.display().to_string());
-                    close = ui.button("Close project window").clicked();
+                    if ui
+                        .add_enabled(self.dirty(), egui::Button::new("Save"))
+                        .clicked()
+                    {
+                        self.message = self.save().err();
+                    }
+                    close |= ui.button("Close project window").clicked();
                 });
                 if let Some(message) = &self.message {
                     ui.label(message);
@@ -188,8 +263,8 @@ impl ProjectWindow {
         egui::CentralPanel::default()
             .frame(crate::theme::content())
             .show_inside(ui, |ui| {
-                let Some(document) = &self.document else {
-                    ui.label("Choose a file to read or review.");
+                let Some(document) = &mut self.document else {
+                    ui.label("Choose a file to edit or review.");
                     return;
                 };
                 let name = document
@@ -203,26 +278,66 @@ impl ProjectWindow {
                 } else if self.review_request.is_some() {
                     ui.label("Reading Git revision…");
                 }
-                if self.revision.is_some() || !self.diff.is_empty() {
-                    crate::draw_diff(ui, &self.diff);
-                } else {
-                    egui::ScrollArea::both().show(ui, |ui| {
-                        let mut text = document.text.as_str();
-                        let response = ui.add(egui::TextEdit::multiline(&mut text).code_editor());
+                let changed = egui::ScrollArea::both()
+                    .id_salt("project-editor")
+                    .max_height(240.0)
+                    .show(ui, |ui| {
+                        let editor = egui::TextEdit::multiline(&mut document.text)
+                            .id(ui.make_persistent_id(("project-editor", &document.path)))
+                            .desired_width(f32::INFINITY)
+                            .code_editor();
+                        let response = ui.add(editor);
                         ui.ctx().accesskit_node_builder(response.id, |node| {
-                            node.set_label(format!("File preview: {name}"));
-                            node.set_read_only();
+                            node.set_label(format!("Editor: {name}"));
                         });
-                    });
+                        response.changed()
+                    })
+                    .inner;
+                if changed {
+                    self.update_diff();
+                }
+                if self.review_request.is_none() {
+                    ui.heading("Diff");
+                    crate::draw_diff(ui, &self.diff);
                 }
             });
-        (close, action)
+        if close && self.dirty() {
+            if native_close {
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
+            self.close_requested = true;
+            close = false;
+        }
+        (close || self.confirm_close(ui.ctx()), action)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn secondary_editor_keeps_unsaved_text_when_another_view_saves_first() {
+        let directory = tempfile::tempdir().unwrap();
+        let workspace = Workspace::start(
+            egui::Context::default(),
+            Some(directory.path().join("data")),
+        );
+        let path = directory.path().join("working.txt");
+        std::fs::write(&path, "original\n").unwrap();
+        let mut main = Document::open(&path).unwrap();
+        let mut window = ProjectWindow::new(directory.path().to_path_buf(), &workspace);
+        window.open(PathBuf::from("working.txt"), &workspace);
+        window.document.as_mut().unwrap().text = "secondary\n".to_owned();
+        main.text = "main\n".to_owned();
+        main.save().unwrap();
+
+        assert!(window.save().is_err());
+        assert!(window.dirty());
+        assert_eq!(window.document.as_ref().unwrap().text, "secondary\n");
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "main\n");
+    }
 
     #[test]
     fn obsolete_review_reply_does_not_replace_the_current_document_diff() {

@@ -318,12 +318,17 @@ impl ArcDesktop {
         }
     }
 
+    fn has_unsaved_documents(&self) -> bool {
+        self.document.as_ref().is_some_and(Document::dirty)
+            || self
+                .project_window
+                .as_ref()
+                .is_some_and(ProjectWindow::dirty)
+    }
+
     fn handle_window_close(&mut self, context: &egui::Context) {
         let close_requested = context.input(|input| input.viewport().close_requested());
-        if close_requested
-            && !self.close_approved
-            && self.document.as_ref().is_some_and(Document::dirty)
-        {
+        if close_requested && !self.close_approved && self.has_unsaved_documents() {
             context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.confirm_close = true;
         }
@@ -362,8 +367,14 @@ impl ArcDesktop {
                     self.close_approved = true;
                 }
                 if ui.button("Save and close").clicked() {
+                    self.message = None;
                     self.save();
-                    self.close_approved = !self.document.as_ref().is_some_and(Document::dirty);
+                    if self.message.is_none() {
+                        if let Some(window) = &mut self.project_window {
+                            self.message = window.save().err();
+                        }
+                    }
+                    self.close_approved = !self.has_unsaved_documents();
                 }
             });
         });
@@ -823,16 +834,14 @@ impl ArcDesktop {
                 .with_inner_size([900.0, 620.0])
                 .with_min_inner_size([570.0, 400.0]),
             |ui, class| {
-                if class != egui::ViewportClass::EmbeddedWindow
-                    && ui.input(|input| input.viewport().close_requested())
-                {
-                    return (true, None);
-                }
+                let native_close = class != egui::ViewportClass::EmbeddedWindow
+                    && ui.input(|input| input.viewport().close_requested());
                 window.show(
                     ui,
                     &self.workspace,
                     self.terminals.get(&window.root),
                     self.terminals.len() < MAX_OPEN_TERMINALS,
+                    native_close,
                 )
             },
         );
