@@ -176,6 +176,7 @@ struct ArcDesktop {
     calendar_selection: usize,
     message: Option<String>,
     diff: Vec<(ChangeTag, String)>,
+    background_diff: line_diff::Background,
     diff_base: DiffBase,
     review_request_id: u64,
     find: FindInFile,
@@ -227,6 +228,7 @@ impl ArcDesktop {
             calendar_selection: 83,
             message: None,
             diff: Vec::new(),
+            background_diff: line_diff::Background::new(context),
             diff_base: DiffBase::Opening,
             review_request_id: 0,
             find: FindInFile::default(),
@@ -244,7 +246,7 @@ impl ArcDesktop {
                     Some(DiskComparison::Ready(text)) => text,
                     _ => &document.original,
                 };
-                line_diff::compare(base, &document.text)
+                self.background_diff.update(base, &document.text)
             })
             .unwrap_or_default();
     }
@@ -521,6 +523,7 @@ impl ArcDesktop {
         self.project = path;
         self.document = None;
         self.diff.clear();
+        self.background_diff.reset();
         self.diff_base = DiffBase::Opening;
         self.disk_comparison = None;
         self.path.clear();
@@ -1028,6 +1031,7 @@ fn draw_changed_files(
 impl eframe::App for ArcDesktop {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.update_workspace();
+        self.background_diff.collect(&mut self.diff);
         let context = ui.ctx().clone();
         if !self.confirm_close && self.trust_candidate.is_none() {
             self.trust_focus.restore_when_closed(&context);
@@ -1175,8 +1179,11 @@ impl eframe::App for ArcDesktop {
                             && self.detached_terminal.is_none()
                             && ui.button("Open project window").clicked()
                         {
-                            self.project_window =
-                                Some(ProjectWindow::new(self.project.clone(), &self.workspace));
+                            self.project_window = Some(ProjectWindow::new(
+                                self.project.clone(),
+                                &self.workspace,
+                                &context,
+                            ));
                         }
                     } else if self.repositories.contains(&self.project) {
                         let trust = ui.button("Trust repository");
@@ -1471,7 +1478,11 @@ impl eframe::App for ArcDesktop {
                                 }
                             }
                         }
-                        diff_view::show(&mut panes[1], &document.path, &self.diff);
+                        if self.background_diff.pending() {
+                            panes[1].label("Updating diff…");
+                        } else {
+                            diff_view::show(&mut panes[1], &document.path, &self.diff);
+                        }
                     });
                     if save_over_disk {
                         if let Some(DiskComparison::Ready(disk)) = &self.disk_comparison {
