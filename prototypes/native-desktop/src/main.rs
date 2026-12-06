@@ -2,6 +2,7 @@
 
 mod assistant_status;
 mod decisions;
+mod diff_view;
 mod document;
 mod file_tree;
 mod find;
@@ -1029,81 +1030,6 @@ fn draw_changed_files(
     selected
 }
 
-fn draw_diff(ui: &mut egui::Ui, diff: &[(ChangeTag, String)]) {
-    const CONTEXT_LINES: usize = 3;
-    const FULL_DIFF_LINE_LIMIT: usize = 200;
-
-    let area = egui::ScrollArea::both().id_salt("diff");
-    if !diff.iter().any(|(tag, _)| *tag != ChangeTag::Equal) {
-        area.show(ui, |ui| ui.label("No changes."));
-        return;
-    }
-    let unchanged_runs = || {
-        diff.chunk_by(|left, right| (left.0 == ChangeTag::Equal) == (right.0 == ChangeTag::Equal))
-    };
-    let can_collapse = diff.len() > FULL_DIFF_LINE_LIMIT
-        && unchanged_runs()
-            .any(|run| run[0].0 == ChangeTag::Equal && run.len() > 2 * CONTEXT_LINES);
-    let mut expanded = true;
-    if can_collapse {
-        let id = ui.make_persistent_id("expanded-diff");
-        expanded = ui.data_mut(|data| data.get_temp::<bool>(id).unwrap_or_default());
-        let label = if expanded {
-            "Show context only"
-        } else {
-            "Show all lines"
-        };
-        if ui.button(label).clicked() {
-            expanded = !expanded;
-            ui.data_mut(|data| data.insert_temp(id, expanded));
-        }
-    }
-
-    area.show(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 0.0;
-        if expanded {
-            draw_diff_lines(ui, diff);
-            return;
-        }
-        let mut runs = unchanged_runs().enumerate().peekable();
-        while let Some((index, run)) = runs.next() {
-            if run[0].0 != ChangeTag::Equal || run.len() <= 2 * CONTEXT_LINES {
-                draw_diff_lines(ui, run);
-                continue;
-            }
-
-            let leading = if index == 0 { 0 } else { CONTEXT_LINES };
-            let trailing = if runs.peek().is_none() {
-                0
-            } else {
-                CONTEXT_LINES
-            };
-            draw_diff_lines(ui, &run[..leading]);
-            ui.label(format!(
-                "{} unchanged lines hidden",
-                run.len() - leading - trailing
-            ));
-            draw_diff_lines(ui, &run[run.len() - trailing..]);
-        }
-    });
-}
-
-fn draw_diff_lines(ui: &mut egui::Ui, lines: &[(ChangeTag, String)]) {
-    for (tag, text) in lines {
-        let (prefix, color) = match tag {
-            ChangeTag::Delete => ("Removed:", Color32::from_rgb(249, 166, 161)),
-            ChangeTag::Insert => ("Added:", Color32::from_rgb(151, 224, 182)),
-            ChangeTag::Equal => ("", Color32::from_gray(175)),
-        };
-        let line = text.trim_end_matches(['\r', '\n']);
-        ui.label(
-            RichText::new(format!("{prefix:<9}{line}"))
-                .monospace()
-                .color(color),
-        );
-    }
-}
-
 impl eframe::App for ArcDesktop {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.update_workspace();
@@ -1550,7 +1476,7 @@ impl eframe::App for ArcDesktop {
                                 }
                             }
                         }
-                        draw_diff(&mut panes[1], &self.diff);
+                        diff_view::show(&mut panes[1], &document.path, &self.diff);
                     });
                     if save_over_disk {
                         if let Some(DiskComparison::Ready(disk)) = &self.disk_comparison {
