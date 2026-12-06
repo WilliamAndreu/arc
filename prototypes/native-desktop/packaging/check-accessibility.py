@@ -1,5 +1,6 @@
 """Drive the extracted Linux preview through AT-SPI on an isolated session bus."""
 
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import shutil
@@ -67,14 +68,45 @@ def adapter_paths(pid):
     return paths
 
 
-def check_workspace(pid):
+def assistant_fixture(data, repository):
+    bin_dir = data / "bin"
+    bin_dir.mkdir()
+    receipt = data / "assistant-pid"
+    executable = bin_dir / "codex"
+    executable.write_text(
+        '#!/bin/sh\n'
+        'set -eu\n'
+        '[ "$(pwd -P)" = "$ARC_FIXTURE_REPOSITORY" ]\n'
+        '[ "$#" -eq 0 ]\n'
+        'printf "%s\\n" "$$" > "$ARC_FIXTURE_ASSISTANT_PID"\n'
+        'printf "ARC_PACKAGED_CODEX_READY\\n"\n'
+        'while IFS= read -r line; do :; done\n',
+        encoding="utf-8",
+    )
+    executable.chmod(0o700)
+    return receipt, dict(
+        ARC_FIXTURE_REPOSITORY=str(repository.resolve()),
+        ARC_FIXTURE_ASSISTANT_PID=str(receipt),
+        PATH=os.pathsep.join((str(bin_dir), os.environ.get("PATH", os.defpath))),
+    )
+
+
+def find_application(pid):
+    desktop = Atspi.get_desktop(0)
+    for index in range(desktop.get_child_count()):
+        app = desktop.get_child_at_index(index)
+        if app and app.get_process_id() == pid:
+            return app
+    return None
+
+
+def assistant_activity(app):
+    return any(item.get_name() == "Today · 1 sessions" for item in descendants(app))
+
+
+def check_workspace(pid, assistant_receipt):
     def application():
-        desktop = Atspi.get_desktop(0)
-        for index in range(desktop.get_child_count()):
-            app = desktop.get_child_at_index(index)
-            if app and app.get_process_id() == pid:
-                return app
-        return None
+        return find_application(pid)
 
     def click(label, root=application):
         node = wait_for(
@@ -134,6 +166,42 @@ def check_workspace(pid):
     check_frames(1)
     wait_for("removal of the reopened accessibility objects", lambda: paths() == main_paths)
 
+    click("Terminal: Shell")
+    click("Codex")
+    wait_for("the selected Codex provider", lambda: any(
+        item.get_name() == "Terminal: Codex" for item in descendants(application())
+    ))
+    click("Start session")
+    assistant_pid = wait_for(
+        "a provider process in the fixture repository",
+        lambda: int(value) if assistant_receipt.is_file()
+        and (value := assistant_receipt.read_text()).strip() else None,
+    )
+    wait_for("the provider output in the terminal", lambda: any(
+        "ARC_PACKAGED_CODEX_READY" in (item.get_name() or "")
+        for item in descendants(application())
+    ))
+    click("Home")
+    wait_for("the provider session in Home", lambda: assistant_activity(application()))
+    process_path = Path(f"/proc/{assistant_pid}")
+    if not process_path.exists():
+        raise RuntimeError("The provider process exited before Stop session")
+    click("Stop session")
+    wait_for("the provider process to exit", lambda: not process_path.exists())
+
+
+@contextmanager
+def run_app(executable, repository, environment):
+    with subprocess.Popen([executable], cwd=repository, env=environment) as process:
+        try:
+            yield process.pid
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                process.kill()
+
 
 def main():
     executable, repository, marker = map(Path, sys.argv[1:])
@@ -149,18 +217,15 @@ def main():
              "org.freedesktop.DBus.Properties.Set", "org.a11y.Status", flag, "<true>"],
             check=True, stdout=subprocess.DEVNULL,
         )
-    environment = dict(os.environ, XDG_DATA_HOME=str(data),
+    receipt, fixture_environment = assistant_fixture(data, repository)
+    environment = dict(os.environ, **fixture_environment, XDG_DATA_HOME=str(data),
                        XDG_CONFIG_HOME=str(data / "config"))
-    with subprocess.Popen([executable], cwd=repository, env=environment) as process:
-        try:
-            check_workspace(process.pid)
-        finally:
-            process.terminate()
-            try:
-                process.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                process.kill()
-    print("Verified packaged project window AT-SPI registration, review, close and reopen")
+    with run_app(executable, repository, environment) as pid:
+        check_workspace(pid, receipt)
+    with run_app(executable, repository, environment) as pid:
+        wait_for("the saved assistant session after restart",
+                 lambda: assistant_activity(find_application(pid)))
+    print("Verified packaged AT-SPI project review, window lifecycle, and assistant session recovery")
 
 
 if __name__ == "__main__":
