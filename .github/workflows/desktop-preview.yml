@@ -32,7 +32,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb xauth weston libegl1 libgl1 libgl1-mesa-dri libxkbcommon-x11-0 at-spi2-core dbus-daemon libglib2.0-bin python3-gi gir1.2-atspi-2.0
+          sudo apt-get install -y xvfb xauth weston gnupg libegl1 libgl1 libgl1-mesa-dri libxkbcommon-x11-0 at-spi2-core dbus-daemon libglib2.0-bin python3-gi gir1.2-atspi-2.0
       - name: Package and launch on Linux
         if: runner.os == 'Linux'
         env:
@@ -41,6 +41,10 @@ jobs:
           xvfb-run -a python prototypes/native-desktop/packaging/package-preview.py \
             --binary-dir "$CARGO_TARGET_DIR/release" \
             --output "$CARGO_TARGET_DIR/installers" --launch-check --accessibility-check --wayland-check
+      - name: Verify Linux signing with a temporary key
+        if: runner.os == 'Linux'
+        run: |
+          bash prototypes/native-desktop/packaging/check-linux-signing.sh "$CARGO_TARGET_DIR"/installers/*.deb
       - name: Package and launch on Windows
         if: runner.os == 'Windows'
         shell: pwsh
