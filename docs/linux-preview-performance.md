@@ -76,3 +76,17 @@ Arc RSS increased from 121.18 MiB at baseline to 122.09 MiB after the last close
 Two follow-up runs used zero shells. With the AT-SPI driver, closed-window RSS rose from 121.18 to 121.87 MiB over 25 cycles. With X11 input and native close messages on an isolated display where Arc could not connect to a session bus, closed-window RSS rose from 119.38 to 119.41 MiB over 25 cycles after warm-up. These observations prioritize the accessibility path for further investigation. The runs used different input and close mechanisms, so the difference does not identify a specific retained allocation.
 
 Repeating the X11 input and native close workload with AT-SPI enabled increased closed-window RSS from 121.10 to 121.74 MiB over 25 cycles. No AT-SPI client drove the window in that run. The increase reproduced with the accessibility bridge active and the same input and close mechanisms as the no-bus control.
+
+## Editor input with concurrent terminal output
+
+The Linux preview from [PR #92](https://github.com/WilliamAndreu/arc/pull/92) was compared with the preview that compacts long unchanged runs in the review diff. The Debian package SHA-256 values were `d3d758fb8a5ca830c6a8b233fd434d172bed5a9d395c968dfe918f6b42453556` and `98b39881ca11132940eb145589bf4ecc0f84c268ec6ccb412f5d8d110caae274`.
+
+The application ran under the same Xvfb, software rendering, two-core affinity, and 4 GiB memory limit as the terminal benchmarks. Each case used a fresh process, one visible shell that printed a line every 50 ms, and a synthetic plain-text file of unique, fixed-width lines. XTest inserted a character at the start of the first line and the driver waited for the matching editor and diff pixels. Backspace reset the editor between trials. Each result uses the nearest-rank p95 of 25 insertions.
+
+| File | Baseline editor p95 | Compact diff editor p95 | Compact diff editor and review p95 |
+| --- | ---: | ---: | ---: |
+| 100 lines, 3.9 KB | 19.9 ms | 19.3 ms | 19.4 ms |
+| 5,000 lines, 195 KB | 64.8 ms | 18.1 ms | 18.2 ms |
+| 12,500 lines, 487.5 KB | 105.6 ms | 26.5 ms | 26.6 ms |
+
+The shell counter advanced in every case. The largest file is close to the 512 KiB editor limit. The benchmark represents a small edit in a file with long unchanged runs. Large diffs dominated by changed lines and timing with all lines expanded remain unmeasured, as do syntax highlighting, agent output, Wayland latency, and the physical reference machine.
