@@ -342,6 +342,7 @@ impl ProjectWindow {
                     .unwrap_or_default()
                     .to_string_lossy();
                 ui.heading(name.as_ref());
+                let path = document.path.clone();
                 let changed = egui::ScrollArea::both()
                     .id_salt("project-editor")
                     .max_height(240.0)
@@ -382,7 +383,7 @@ impl ProjectWindow {
                         }
                     }
                 }
-                crate::draw_diff(ui, &self.diff);
+                crate::diff_view::show(ui, &path, &self.diff);
             });
         if close && self.dirty() {
             if native_close {
