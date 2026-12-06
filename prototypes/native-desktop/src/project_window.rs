@@ -5,10 +5,9 @@ use crate::workspace::{ReviewBase, Workspace};
 use crate::DiskComparison;
 use arc_workspace::git::ChangedFile;
 use eframe::egui;
-use similar::{ChangeTag, TextDiff};
+use similar::ChangeTag;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
 #[derive(Clone, Copy)]
 pub enum SessionAction {
@@ -142,18 +141,11 @@ impl ProjectWindow {
 
     fn update_diff(&mut self) {
         if let Some(document) = &self.document {
-            self.diff = TextDiff::configure()
-                .timeout(Duration::from_millis(20))
-                .diff_lines(
-                    match &self.disk_comparison {
-                        Some(DiskComparison::Ready(text)) => text,
-                        _ => &document.original,
-                    },
-                    &document.text,
-                )
-                .iter_all_changes()
-                .map(|change| (change.tag(), change.value().to_owned()))
-                .collect();
+            let base = match &self.disk_comparison {
+                Some(DiskComparison::Ready(text)) => text,
+                _ => &document.original,
+            };
+            self.diff = crate::line_diff::compare(base, &document.text);
         }
     }
 

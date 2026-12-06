@@ -9,6 +9,7 @@ mod find;
 mod github_review;
 mod home;
 mod jira_issue;
+mod line_diff;
 mod project_rules;
 mod project_window;
 #[cfg(target_os = "linux")]
@@ -38,11 +39,10 @@ use jira_issue::JiraIssue;
 use project_window::{ProjectWindow, SessionAction};
 use prometheus_preflight::PrometheusPreflight;
 use prometheus_report::PrometheusReport;
-use similar::{ChangeTag, TextDiff};
+use similar::ChangeTag;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 use syntax::SyntaxHighlighting;
 use terminal::Terminal;
 use verification::VerificationView;
@@ -244,12 +244,7 @@ impl ArcDesktop {
                     Some(DiskComparison::Ready(text)) => text,
                     _ => &document.original,
                 };
-                TextDiff::configure()
-                    .timeout(Duration::from_millis(20))
-                    .diff_lines(base, &document.text)
-                    .iter_all_changes()
-                    .map(|change| (change.tag(), change.value().to_owned()))
-                    .collect()
+                line_diff::compare(base, &document.text)
             })
             .unwrap_or_default();
     }
