@@ -14,7 +14,7 @@ Attach local Git repositories to restore them at the next launch. Open a UTF-8 f
 
 Arc restores repository associations and decisions separately from Git inspection. Choose **Trust and inspect** for each repository you want Arc to inspect in the current session. Approval applies to the canonical working-tree path and allows Git to use its configured helpers. Approve only repositories whose local Git configuration you trust.
 
-The **Desktop preview artifacts** workflow publishes GitHub Actions downloads named `arc-preview-installer-*`. It currently builds a Debian package for Linux and a Windows x64 MSI. The macOS packaging code is retained for the later port, when macOS CI will be re-enabled. The workflow expands each installer and verifies the executable payload. Preview packages use development signing where the platform requires it. Distribution signing and packaged desktop smoke tests are first-release requirements.
+The **Desktop preview artifacts** workflow publishes GitHub Actions downloads named `arc-preview-installer-*`. It currently builds a Debian package for Linux and a Windows x64 MSI. The macOS packaging code is retained for the later port, when macOS CI will be re-enabled. The workflow expands each installer and verifies the executable payload. Preview packages use development signing where the platform requires it. Distribution signing and packaged desktop smoke tests are first-release requirements. See [Linux distribution signing](docs/linux-distribution-signing.md) for the Debian package procedure.
 
 ## Development
 
