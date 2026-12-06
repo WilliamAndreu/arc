@@ -107,3 +107,9 @@ Each paged sample was taken on the first page. With all lines displayed, the lar
 The aligned-diff package, SHA-256 `0e397f45161ec592af38d1a602b5bd112cf8ce5f77b797d7647dfb0172915323`, ran the same paged X11 disk comparison with a continuously writing shell. The p95 from key injection to the expected editor pixels was 24.0 ms for 5,000 lines and 37.3 ms for 12,500 lines. The previous paged package recorded 39.0 ms and 48.4 ms respectively.
 
 The 12,500-line correctness fixture retained all 6,250 unchanged lines between the replacements. The packaged AT-SPI checks also observed an unchanged line between adjacent edits in both windows. The comparison still runs on the UI thread, so these results do not set a bound for highly reordered files or large unsaved buffers.
+
+## Background comparison of reordered lines
+
+The same X11 driver used a 360 KB file with 60,000 short numbered lines. It opened the text and then reversed the order on disk before selecting Compare with disk. A visible shell streamed output throughout 25 character insertions. The sampled editor rectangle excluded the blinking caret. With synchronous calculation, typing latency was 188.9 ms p95. The background-diff package, SHA-256 `1de943110c30698028477bffc51fef8b2ad1e3d87137b4a2158057f6854a70ca`, measured 58.5 ms p95. The synchronous build measured 66.0 ms p95 on the same file with only one edit and no disk comparison.
+
+The timer ends when the edited character is visible. The preview can still be computing at that point. These measurements do not establish an upper latency bound or cover the physical reference machine.

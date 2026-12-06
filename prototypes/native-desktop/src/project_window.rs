@@ -27,11 +27,12 @@ pub struct ProjectWindow {
     revision: Option<String>,
     disk_comparison: Option<DiskComparison>,
     diff: Vec<(ChangeTag, String)>,
+    background_diff: crate::line_diff::Background,
     pub message: Option<String>,
 }
 
 impl ProjectWindow {
-    pub fn new(root: PathBuf, workspace: &Workspace) -> Self {
+    pub fn new(root: PathBuf, workspace: &Workspace, context: &egui::Context) -> Self {
         let file_tree = workspace.browse(root.clone()).err().map(Err);
         Self {
             root,
@@ -45,6 +46,7 @@ impl ProjectWindow {
             revision: None,
             disk_comparison: None,
             diff: Vec::new(),
+            background_diff: crate::line_diff::Background::new(context),
             message: None,
         }
     }
@@ -145,7 +147,7 @@ impl ProjectWindow {
                 Some(DiskComparison::Ready(text)) => text,
                 _ => &document.original,
             };
-            self.diff = crate::line_diff::compare(base, &document.text);
+            self.diff = self.background_diff.update(base, &document.text);
         }
     }
 
@@ -201,6 +203,7 @@ impl ProjectWindow {
         self.revision = None;
         self.disk_comparison = None;
         self.diff.clear();
+        self.background_diff.reset();
         match Document::open_in_repository(&self.root, &path) {
             Ok(document) => {
                 self.document = Some(document);
@@ -375,7 +378,12 @@ impl ProjectWindow {
                         }
                     }
                 }
-                crate::diff_view::show(ui, &path, &self.diff);
+                self.background_diff.collect(&mut self.diff);
+                if self.background_diff.pending() {
+                    ui.label("Updating diff…");
+                } else {
+                    crate::diff_view::show(ui, &path, &self.diff);
+                }
             });
         if close && self.dirty() {
             if native_close {
@@ -403,7 +411,11 @@ mod tests {
         let path = directory.path().join("working.txt");
         std::fs::write(&path, "original\n").unwrap();
         let mut main = Document::open(&path).unwrap();
-        let mut window = ProjectWindow::new(directory.path().to_path_buf(), &workspace);
+        let mut window = ProjectWindow::new(
+            directory.path().to_path_buf(),
+            &workspace,
+            &egui::Context::default(),
+        );
         window.open(PathBuf::from("working.txt"), &workspace);
         window.document.as_mut().unwrap().text = "secondary\n".to_owned();
         main.text = "main\n".to_owned();
@@ -422,7 +434,11 @@ mod tests {
         let workspace = Workspace::start(egui::Context::default(), Some(data));
         let path = directory.path().join("working.txt");
         std::fs::write(&path, "current\n").unwrap();
-        let mut window = ProjectWindow::new(directory.path().to_path_buf(), &workspace);
+        let mut window = ProjectWindow::new(
+            directory.path().to_path_buf(),
+            &workspace,
+            &egui::Context::default(),
+        );
         window.document = Some(Document::open(&path).unwrap());
         window.review_request = Some(2);
         let reply = |text: &str| {
