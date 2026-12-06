@@ -113,3 +113,15 @@ The 12,500-line correctness fixture retained all 6,250 unchanged lines between t
 The same X11 driver used a 360 KB file with 60,000 short numbered lines. It opened the text and then reversed the order on disk before selecting Compare with disk. A visible shell streamed output throughout 25 character insertions. The sampled editor rectangle excluded the blinking caret. With synchronous calculation, typing latency was 188.9 ms p95. The background-diff package, SHA-256 `1de943110c30698028477bffc51fef8b2ad1e3d87137b4a2158057f6854a70ca`, measured 58.5 ms p95. The synchronous build measured 66.0 ms p95 on the same file with only one edit and no disk comparison.
 
 The timer ends when the edited character is visible. The preview can still be computing at that point. These measurements do not establish an upper latency bound or cover the physical reference machine.
+
+## Repeatable startup probe
+
+The [startup driver](linux-reference-validation.md#startup-and-idle-memory) ran ten fresh Arc processes from the same Debian package, SHA-256 `7703f3ffcbe1444d2c415f3ba4fd3147dce8a331530cd5e88e1eb8c8dde83568`. The trials used Xvfb with software rendering, a 4 GiB cgroup memory limit, swap disabled, and CPU affinity to two logical CPUs on distinct physical cores.
+
+| Measurement | Median |
+| --- | ---: |
+| Process spawn to the Home trust control | 209 ms |
+| Process spawn through trust and opening the project window to its accessible close control | 728 ms |
+| Arc RSS one second after closing the secondary window | 121 MiB |
+
+Filesystem caches were warm. The elapsed times include AT-SPI polling and, for the secondary window, scripted trust. A separate nested Weston trial confirmed the driver works on Wayland. Physical-reference and cold-filesystem measurements remain pending.
