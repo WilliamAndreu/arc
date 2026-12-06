@@ -93,11 +93,11 @@ The shell counter advanced in every case. The largest file is close to the 512 K
 
 ## Editor input with dense disk comparisons
 
-The same X11 driver compared the compact-diff package above against the paged review package, SHA-256 `cdb45d7844c072bfb945fe3aff01381de34646424df153c5d33bc4f04779681b`. After opening each file, the driver changed every other line on disk and selected Compare with disk. The editor kept the opened text. This produced thousands of changed review rows separated by single unchanged lines. Each comparison used 25 character insertions while the visible shell continued to print.
+The same X11 driver compared the compact-diff package above against the paged review package, SHA-256 `cdb45d7844c072bfb945fe3aff01381de34646424df153c5d33bc4f04779681b`. After opening each file, the driver changed every other line on disk and selected Compare with disk. The editor kept the opened text. Each comparison used 25 character insertions while the visible shell continued to print.
 
-| File | Compact-only editor p95 | Paged editor p95 | Paged editor and review p95 |
-| --- | ---: | ---: | ---: |
-| 5,000 lines, 195 KB | 73.5 ms | 39.0 ms | 39.1 ms |
-| 12,500 lines, 487.5 KB | 129.4 ms | 48.4 ms | 48.4 ms |
+| File | Compact-only editor p95 | Paged editor p95 |
+| --- | ---: | ---: |
+| 5,000 lines, 195 KB | 73.5 ms | 39.0 ms |
+| 12,500 lines, 487.5 KB | 129.4 ms | 48.4 ms |
 
-Each paged sample was taken on the first page. Full view remains available for selecting the entire review. The experiment measures one local synthetic workload. It does not cover repaint time in full view or confirm performance on the physical reference machine.
+Each paged sample was taken on the first page. With all lines displayed, the largest case reached 128.9 ms p95 on the new package. Matching the changed character in the editor verifies visible input. In the largest case the first review page can contain only removed lines, so its pixels cannot verify when the corresponding added line appears on a later page. The measurements use synthetic files and a local shell. Performance on the physical reference machine remains pending.
