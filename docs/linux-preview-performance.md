@@ -101,3 +101,9 @@ The same X11 driver compared the compact-diff package above against the paged re
 | 12,500 lines, 487.5 KB | 129.4 ms | 48.4 ms |
 
 Each paged sample was taken on the first page. With all lines displayed, the largest case reached 128.9 ms p95 on the new package. Matching the changed character in the editor verifies visible input. In the largest case the first review page can contain only removed lines, so its pixels cannot verify when the corresponding added line appears on a later page. The measurements use synthetic files and a local shell. Performance on the physical reference machine remains pending.
+
+## Dense comparisons with preserved line alignment
+
+The aligned-diff package, SHA-256 `0e397f45161ec592af38d1a602b5bd112cf8ce5f77b797d7647dfb0172915323`, ran the same paged X11 disk comparison with a continuously writing shell. The p95 from key injection to the expected editor pixels was 24.0 ms for 5,000 lines and 37.3 ms for 12,500 lines. The previous paged package recorded 39.0 ms and 48.4 ms respectively.
+
+The 12,500-line correctness fixture retained all 6,250 unchanged lines between the replacements. The packaged AT-SPI checks also observed an unchanged line between adjacent edits in both windows. The comparison still runs on the UI thread, so these results do not set a bound for highly reordered files or large unsaved buffers.

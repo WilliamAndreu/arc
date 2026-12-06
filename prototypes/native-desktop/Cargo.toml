@@ -8,6 +8,7 @@ publish = false
 portable-pty = "0.9"
 vt100 = "0.16"
 similar = "2.7"
+gix-imara-diff = { version = "0.3.4", default-features = false }
 tempfile = "3"
 arc-workspace = { version = "0.1.0", path = "../.." }
 directories = "6"
