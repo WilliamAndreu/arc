@@ -125,3 +125,9 @@ The [startup driver](linux-reference-validation.md#startup-and-idle-memory) ran 
 | Arc RSS one second after closing the secondary window | 121 MiB |
 
 Filesystem caches were warm. The elapsed times include AT-SPI polling and, for the secondary window, scripted trust. A separate nested Weston trial confirmed the driver works on Wayland. Physical-reference and cold-filesystem measurements remain pending.
+
+## Repeatable two-window workload
+
+The [concurrent driver](linux-reference-validation.md#concurrent-sessions) ran the same Debian package as the repeatable startup probe on a private software-rendered Xvfb display. The scope used two logical CPUs on distinct physical cores, a 4 GiB cgroup memory limit, and disabled swap.
+
+Across 25 trials per interaction, p95 was 30.0 ms for terminal echo and 17.7 ms for switching panes. During 13 samples across the following minute, Arc RSS ranged from 120.07 to 120.09 MiB and the combined Arc and four-shell RSS ranged from 128.36 to 128.38 MiB. The three background counters each advanced by at least 1,118 lines. The native project window closed, its shell PID remained present along with the other three sessions, and all background counters continued to advance. This is X11 process-memory and output evidence. Native-compositor performance and renderer resource reclamation remain separate measurements.
