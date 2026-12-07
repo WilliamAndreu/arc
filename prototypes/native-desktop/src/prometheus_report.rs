@@ -45,12 +45,15 @@ impl PrometheusReport {
 
         ui.heading("Prometheus");
         ui.horizontal_wrapped(|ui| {
-            let path = ui.add_enabled(
-                self.pending.is_none(),
-                egui::TextEdit::singleline(&mut self.path)
-                    .hint_text("Absolute path to a Prometheus JSON report")
-                    .desired_width(325.0),
-            );
+            let label = ui.label("Report path");
+            let path = ui
+                .add_enabled(
+                    self.pending.is_none(),
+                    egui::TextEdit::singleline(&mut self.path)
+                        .hint_text("Absolute path to a Prometheus JSON report")
+                        .desired_width(325.0),
+                )
+                .labelled_by(label.id);
             let enter = path.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
             if ui
                 .add_enabled(
@@ -95,42 +98,7 @@ impl PrometheusReport {
                                 }
                             });
                             ui.separator();
-                            if report.tasks.is_empty() {
-                                ui.label("No tasks were reviewed.");
-                                return;
-                            }
-
-                            ui.strong("Tasks");
-                            let mut selected = self.selected_task.as_deref();
-                            egui::ScrollArea::vertical()
-                                .id_salt("prometheus-tasks")
-                                .max_height(136.0)
-                                .show_rows(ui, 22.0, report.tasks.len(), |ui, rows| {
-                                    for (name, task) in
-                                        report.tasks.iter().skip(rows.start).take(rows.len())
-                                    {
-                                        let row = format!("{name} · {}", task_status(&task.status));
-                                        if ui
-                                            .selectable_label(selected == Some(name.as_str()), row)
-                                            .clicked()
-                                        {
-                                            selected = Some(name.as_str());
-                                        }
-                                    }
-                                });
-
-                            if selected != self.selected_task.as_deref() {
-                                self.selected_task = selected.map(str::to_owned);
-                            }
-                            if let Some((name, task)) = self
-                                .selected_task
-                                .as_ref()
-                                .and_then(|name| report.tasks.get_key_value(name))
-                            {
-                                ui.add_space(8.0);
-                                ui.separator();
-                                show_attempts(ui, name, task);
-                            }
+                            show_run_tree(ui, report, &mut self.selected_task);
                         });
                 }
                 Err(error) => {
@@ -166,6 +134,65 @@ impl PrometheusReport {
                 "Arc could not start reading the report. Try again.".to_owned()
             ));
         }
+    }
+}
+
+fn show_run_tree(ui: &mut egui::Ui, report: &RunSummary, selected_task: &mut Option<String>) {
+    ui.add_space(8.0);
+    ui.heading("Run tree");
+
+    let tree = |ui: &mut egui::Ui, selected_task: &mut Option<String>| {
+        let count = report.tasks.len();
+        let noun = if count == 1 { "task" } else { "tasks" };
+        egui::CollapsingHeader::new(format!("Prometheus run · {count} {noun}"))
+            .id_salt("prometheus-run-branch")
+            .default_open(true)
+            .show(ui, |ui| {
+                if report.tasks.is_empty() {
+                    ui.label("No tasks were reviewed.");
+                    return;
+                }
+                let row_height = ui.spacing().interact_size.y;
+                egui::ScrollArea::vertical()
+                    .id_salt("prometheus-tasks")
+                    .max_height(240.0)
+                    .show_rows(ui, row_height, count, |ui, rows| {
+                        for (name, task) in report.tasks.iter().skip(rows.start).take(rows.len()) {
+                            ui.push_id(name, |ui| {
+                                let row = format!("{name} · {}", task_status(&task.status));
+                                let button = egui::Button::selectable(
+                                    selected_task.as_ref() == Some(name),
+                                    row.as_str(),
+                                )
+                                .truncate()
+                                .min_size(egui::vec2(0.0, row_height));
+                                if ui.add(button).on_hover_text(row).clicked() {
+                                    *selected_task = Some(name.clone());
+                                }
+                            });
+                        }
+                    });
+            });
+    };
+    let details = |ui: &mut egui::Ui, selected_task: &Option<String>| {
+        if let Some((name, task)) = selected_task
+            .as_ref()
+            .and_then(|name| report.tasks.get_key_value(name))
+        {
+            show_attempts(ui, name, task);
+        } else if !report.tasks.is_empty() {
+            ui.label("Select a task to inspect its attempts and reviews.");
+        }
+    };
+    if ui.available_width() >= 760.0 {
+        ui.columns(2, |columns| {
+            tree(&mut columns[0], selected_task);
+            details(&mut columns[1], selected_task);
+        });
+    } else {
+        tree(ui, selected_task);
+        ui.add_space(8.0);
+        details(ui, selected_task);
     }
 }
 
