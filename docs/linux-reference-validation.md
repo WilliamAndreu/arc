@@ -1,6 +1,6 @@
 # Linux reference validation
 
-Use the tested Debian release candidate on the 4 GB, two-core Linux reference machine described in the delivery plan. Record the package SHA-256, machine model, CPU, RAM, distribution, kernel, display backend, and renderer. Preserve the raw measurements with the release evidence. Record any resource limits or virtual display used for preliminary runs.
+The Linux development host is the designated physical reference machine. It uses an Intel Core i5-1038NG7 and has approximately 15 GiB of RAM. Use the normal desktop for native session measurements. Use a separate 4 GiB, two-core process scope for comparison with the earlier constrained baseline. Record the package SHA-256, machine model, CPU, RAM, distribution, kernel, display backend, and renderer. Preserve the raw measurements with the release evidence. Record any resource limits or virtual display used for preliminary runs.
 
 ## Startup and idle memory
 

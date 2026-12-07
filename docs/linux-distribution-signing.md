@@ -1,6 +1,6 @@
 # Linux distribution signing
 
-Sign the exact Debian package that passed the Linux launch, recovery, and accessibility checks. Keep release signing in the maintainer's release environment with the OpenPGP private key available to GnuPG and stage the package in a directory controlled by the maintainer. Publish the verified `.deb` and its detached `.deb.asc` together after release approval.
+After the commercial UI and UX and final product validation are complete, sign the exact Debian package that passed Linux release acceptance. Keep release signing in the maintainer's release environment with the OpenPGP private key available to GnuPG and stage the package in a directory controlled by the maintainer. Publish the verified `.deb` and its detached `.deb.asc` together after release approval.
 
 ## Sign the package
 
