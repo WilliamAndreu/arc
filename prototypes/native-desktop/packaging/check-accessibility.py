@@ -148,8 +148,24 @@ def check_workspace(pid, assistant_receipt):
         item.get_name() == "Integrations: Remote review" for item in descendants(application())
     ))
     click("Home")
-    click("Trust repository")
+    click("Browse files in companion")
+    click("Cancel")
+    wait_for("workspace still selected after cancel", lambda: any(
+        item.get_name() == "Project repository: workspace"
+        for item in descendants(application())
+    ) and not any(
+        item.get_name() == "Trust this repository?" for item in descendants(application())
+    ))
+    click("Review changes in workspace")
     click("Trust and inspect")
+    wait_for("the workspace change list opened from Home", lambda: any(
+        item.get_name() == "Unstaged · workspace.txt" for item in descendants(application())
+    ))
+    click("Home")
+    click("Browse files in workspace")
+    wait_for("the repository files panel opened from Home", lambda: any(
+        item.get_name() == "Repository files" for item in descendants(application())
+    ))
     paths = adapter_paths(pid)
     main_paths = paths()
     click("Open project window")
