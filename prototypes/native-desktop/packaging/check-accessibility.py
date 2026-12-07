@@ -210,6 +210,23 @@ def check_workspace(pid, assistant_receipt):
     ))
     click("Home")
     wait_for("the provider session in Home", lambda: assistant_activity(application()))
+    click("Browse files in companion")
+    click("Trust and inspect")
+    wait_for("the companion repository selected", lambda: any(
+        item.get_name() == "Project repository: companion"
+        for item in descendants(application())
+    ))
+    click("Home")
+    click("Open Codex session in workspace, running")
+    wait_for("the original workspace session visible after opening it from Home", lambda: any(
+        "ARC_PACKAGED_CODEX_READY" in (item.get_name() or "")
+        for item in descendants(application())
+    ))
+    click("Detach terminal")
+    check_frames(2)
+    click("Open Codex session in workspace, running")
+    click("Return terminal to main window")
+    check_frames(1)
     process_path = Path(f"/proc/{assistant_pid}")
     if not process_path.exists():
         raise RuntimeError("The provider process exited before Stop session")

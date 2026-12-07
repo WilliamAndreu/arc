@@ -28,7 +28,7 @@ impl Terminal {
             directory,
             context,
             CommandBuilder::new_default_prog(),
-            "Shell",
+            crate::terminal_provider_name(None),
         )
     }
 
@@ -44,8 +44,12 @@ impl Terminal {
             .map_err(|error| error.to_string())?;
         let mut command = CommandBuilder::new(launch.get_program());
         command.args(launch.get_args());
-        let mut terminal =
-            Self::spawn(directory, context.clone(), command, assistant.executable())?;
+        let mut terminal = Self::spawn(
+            directory,
+            context.clone(),
+            command,
+            crate::terminal_provider_name(Some(assistant)),
+        )?;
         terminal.rules = Some(SessionRules::start(directory, &context));
         Ok(terminal)
     }

@@ -165,6 +165,7 @@ struct ArcDesktop {
     changed_files: Option<Result<Arc<[ChangedFile]>, String>>,
     file_tree: Option<Result<Arc<FileTree>, String>>,
     terminal_focused: bool,
+    focus_terminal_in: Option<egui::ViewportId>,
     launch_assistant: Option<Assistant>,
     resume_assistant: bool,
     resume_session: String,
@@ -218,6 +219,7 @@ impl ArcDesktop {
             changed_files: None,
             file_tree: None,
             terminal_focused: false,
+            focus_terminal_in: None,
             launch_assistant: None,
             resume_assistant: false,
             resume_session: String::new(),
@@ -668,6 +670,10 @@ impl ArcDesktop {
 
     fn show_terminal(&mut self, ui: &mut egui::Ui) {
         let terminal_in_secondary = self.terminal_in_secondary_window();
+        let focus_terminal = self
+            .focus_terminal_in
+            .take_if(|id| *id == egui::ViewportId::ROOT)
+            .is_some();
         ui.horizontal_wrapped(|ui| {
             let terminal_label = ui.label(RichText::new("Terminal").strong().size(15.0));
             if let Some(terminal) = self.terminals.get_mut(&self.project) {
@@ -689,7 +695,11 @@ impl ArcDesktop {
                 } else {
                     "Stop session"
                 };
-                if ui.button(action).clicked() {
+                let close = ui.button(action);
+                if exited && focus_terminal {
+                    close.request_focus();
+                }
+                if close.clicked() {
                     self.terminals.remove(&self.project);
                     if self.detached_terminal.as_ref() == Some(&self.project) {
                         self.detached_terminal = None;
@@ -729,20 +739,15 @@ impl ArcDesktop {
                 return;
             }
 
-            let provider_name = |provider| match provider {
-                None => "Shell",
-                Some(Assistant::Codex) => "Codex",
-                Some(Assistant::ClaudeCode) => "Claude Code",
-            };
             let provider_picker = egui::ComboBox::from_id_salt("terminal-provider")
-                .selected_text(provider_name(self.launch_assistant))
+                .selected_text(terminal_provider_name(self.launch_assistant))
                 .show_ui(ui, |ui| {
                     for provider in [None, Some(Assistant::Codex), Some(Assistant::ClaudeCode)] {
                         if ui
                             .selectable_value(
                                 &mut self.launch_assistant,
                                 provider,
-                                provider_name(provider),
+                                terminal_provider_name(provider),
                             )
                             .clicked()
                         {
@@ -760,7 +765,7 @@ impl ArcDesktop {
                     .accesskit_node_builder(provider_picker.response.id, |node| {
                         node.set_label(format!(
                             "Terminal: {}",
-                            provider_name(self.launch_assistant)
+                            terminal_provider_name(self.launch_assistant)
                         ));
                     });
             } else {
@@ -842,9 +847,43 @@ impl ArcDesktop {
         self.terminal_focused = false;
         if !self.terminal_in_secondary_window() {
             if let Some(terminal) = self.terminals.get(&self.project) {
-                draw_terminal(ui, terminal, &mut self.terminal_focused, &mut self.message);
+                draw_terminal(
+                    ui,
+                    terminal,
+                    &mut self.terminal_focused,
+                    &mut self.message,
+                    focus_terminal,
+                );
             }
         }
+    }
+
+    fn open_home_session(&mut self, ui: &egui::Ui, repository: PathBuf, trigger: egui::Id) {
+        let viewport = if self.detached_terminal.as_ref() == Some(&repository) {
+            terminal_viewport(&repository)
+        } else if let Some(window) = self
+            .project_window
+            .as_ref()
+            .filter(|window| window.root == repository)
+        {
+            window.viewport()
+        } else {
+            let switching = repository != self.project;
+            if !self.select_repository(repository) {
+                return;
+            }
+            if switching && self.approved_repositories.contains(&self.project) {
+                self.message = self.workspace.inspect(self.project.clone()).err();
+            }
+            ui.memory_mut(|memory| memory.surrender_focus(trigger));
+            egui::ViewportId::ROOT
+        };
+        if viewport != egui::ViewportId::ROOT {
+            ui.ctx()
+                .send_viewport_cmd_to(viewport, egui::ViewportCommand::Focus);
+        }
+        self.focus_terminal_in = Some(viewport);
+        ui.ctx().request_repaint_of(viewport);
     }
 
     fn terminal_in_secondary_window(&self) -> bool {
@@ -860,8 +899,13 @@ impl ArcDesktop {
             return;
         };
         let title = window.root.file_name().unwrap_or(window.root.as_os_str());
+        let viewport = window.viewport();
+        let focus_terminal = self
+            .focus_terminal_in
+            .take_if(|id| *id == viewport)
+            .is_some();
         let (close, action) = context.show_viewport_immediate(
-            window.viewport(),
+            viewport,
             egui::ViewportBuilder::default()
                 .with_title(format!("Arc Project · {}", title.to_string_lossy()))
                 .with_inner_size([900.0, 620.0])
@@ -875,6 +919,7 @@ impl ArcDesktop {
                     self.terminals.get(&window.root),
                     self.terminals.len() < MAX_OPEN_TERMINALS,
                     native_close,
+                    focus_terminal,
                 )
             },
         );
@@ -906,8 +951,13 @@ impl ArcDesktop {
             return;
         };
         let title = repository.file_name().unwrap_or(repository.as_os_str());
+        let viewport = terminal_viewport(repository);
+        let focus_terminal = self
+            .focus_terminal_in
+            .take_if(|id| *id == viewport)
+            .is_some();
         let close = context.show_viewport_immediate(
-            terminal_viewport(repository),
+            viewport,
             egui::ViewportBuilder::default()
                 .with_title(format!("Arc Terminal · {}", title.to_string_lossy()))
                 .with_inner_size([840.0, 420.0])
@@ -921,7 +971,11 @@ impl ArcDesktop {
                     } else {
                         ui.label("F6 to leave terminal focus");
                     }
-                    dock = ui.button("Return terminal to main window").clicked();
+                    let return_button = ui.button("Return terminal to main window");
+                    if focus_terminal && terminal.exit_status().is_some() {
+                        return_button.request_focus();
+                    }
+                    dock = return_button.clicked();
                 });
                 if dock
                     || (class != egui::ViewportClass::EmbeddedWindow
@@ -931,7 +985,7 @@ impl ArcDesktop {
                 }
                 let mut focused = false;
                 let mut message = None;
-                draw_terminal(ui, terminal, &mut focused, &mut message);
+                draw_terminal(ui, terminal, &mut focused, &mut message, focus_terminal);
                 if let Some(message) = message {
                     self.message = Some(message);
                 }
@@ -945,6 +999,14 @@ impl ArcDesktop {
     }
 }
 
+fn terminal_provider_name(provider: Option<Assistant>) -> &'static str {
+    match provider {
+        None => "Shell",
+        Some(Assistant::Codex) => "Codex",
+        Some(Assistant::ClaudeCode) => "Claude Code",
+    }
+}
+
 fn terminal_viewport(repository: &Path) -> egui::ViewportId {
     egui::ViewportId::from_hash_of(("arc-terminal", repository))
 }
@@ -954,6 +1016,7 @@ fn draw_terminal(
     terminal: &Terminal,
     focused: &mut bool,
     message: &mut Option<String>,
+    focus_terminal: bool,
 ) {
     ui.add_space(6.0);
     let height = ui.available_height().max(80.0);
@@ -982,7 +1045,7 @@ fn draw_terminal(
                 galley,
                 ui.visuals().text_color(),
             );
-            if response.clicked() && terminal.exit_status().is_none() {
+            if (focus_terminal || response.clicked()) && terminal.exit_status().is_none() {
                 response.request_focus();
             }
             if terminal.exit_status().is_some() {
@@ -1423,6 +1486,7 @@ impl eframe::App for ArcDesktop {
                                 ui,
                                 &self.repositories,
                                 &self.project,
+                                &self.terminals,
                                 self.activity.as_ref(),
                                 &mut self.calendar_selection,
                                 self.verification_attention.as_ref(),
@@ -1470,6 +1534,12 @@ impl eframe::App for ArcDesktop {
                                         approved: false,
                                     });
                             }
+                        }
+                        Some(home::Action::OpenSession {
+                            repository,
+                            trigger,
+                        }) => {
+                            self.open_home_session(ui, repository, trigger);
                         }
                         None => {}
                     }

@@ -1,8 +1,9 @@
 use arc_workspace::storage::SavedVerification;
 use eframe::egui::{self, Color32, RichText};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::FilePanel;
+use crate::{terminal::Terminal, FilePanel};
 
 pub enum Action {
     OpenProject {
@@ -11,12 +12,17 @@ pub enum Action {
         trigger: egui::Id,
     },
     ViewCheck(PathBuf),
+    OpenSession {
+        repository: PathBuf,
+        trigger: egui::Id,
+    },
 }
 
 pub fn show(
     ui: &mut egui::Ui,
     repositories: &[PathBuf],
     current_repository: &Path,
+    terminals: &HashMap<PathBuf, Terminal>,
     activity: Option<&[u32; 84]>,
     selected: &mut usize,
     checks: Option<&Result<Vec<SavedVerification>, String>>,
@@ -26,7 +32,8 @@ pub fn show(
     let mut action = show_attention(ui, checks).map(Action::ViewCheck);
     ui.add_space(12.0);
     let mut projects = |ui: &mut egui::Ui| {
-        if let Some(project_action) = show_projects(ui, repositories, current_repository) {
+        if let Some(project_action) = show_projects(ui, repositories, current_repository, terminals)
+        {
             action = Some(project_action);
         }
     };
@@ -47,6 +54,7 @@ fn show_projects(
     ui: &mut egui::Ui,
     repositories: &[PathBuf],
     current_repository: &Path,
+    terminals: &HashMap<PathBuf, Terminal>,
 ) -> Option<Action> {
     ui.strong("Projects");
     ui.separator();
@@ -81,6 +89,24 @@ fn show_projects(
                         action = Some(Action::OpenProject {
                             repository: repository.clone(),
                             panel,
+                            trigger: response.id,
+                        });
+                    }
+                }
+                if let Some(terminal) = terminals.get(repository) {
+                    let state = if terminal.exit_status().is_some() {
+                        "exited"
+                    } else {
+                        "running"
+                    };
+                    let description = format!("Open {} session in {name}, {state}", terminal.label);
+                    let response = ui.button(format!("{} · {state}", terminal.label));
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &description)
+                    });
+                    if response.clone().on_hover_text(description).clicked() {
+                        action = Some(Action::OpenSession {
+                            repository: repository.clone(),
                             trigger: response.id,
                         });
                     }

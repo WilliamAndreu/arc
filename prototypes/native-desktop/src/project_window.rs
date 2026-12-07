@@ -228,6 +228,7 @@ impl ProjectWindow {
         terminal: Option<&Terminal>,
         can_start: bool,
         native_close: bool,
+        focus_terminal: bool,
     ) -> (bool, Option<SessionAction>) {
         let mut close = native_close;
         let mut action = None;
@@ -270,7 +271,11 @@ impl ProjectWindow {
                             ui.label("F6 to leave terminal focus");
                             "Stop session"
                         };
-                        if ui.button(label).clicked() {
+                        let button = ui.button(label);
+                        if focus_terminal && terminal.exit_status().is_some() {
+                            button.request_focus();
+                        }
+                        if button.clicked() {
                             action = Some(SessionAction::Stop);
                         }
                     } else if ui
@@ -281,7 +286,13 @@ impl ProjectWindow {
                     }
                 });
                 if let Some(terminal) = terminal {
-                    crate::draw_terminal(ui, terminal, &mut false, &mut self.message);
+                    crate::draw_terminal(
+                        ui,
+                        terminal,
+                        &mut false,
+                        &mut self.message,
+                        focus_terminal,
+                    );
                 }
             });
         let width = (ui.available_width() * 0.30).clamp(150.0, 340.0);
