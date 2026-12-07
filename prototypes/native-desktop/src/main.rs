@@ -1094,7 +1094,12 @@ impl eframe::App for ArcDesktop {
                         WorkspaceView::Jira => RichText::new("Jira").color(theme::FOCUS),
                         _ => RichText::new("Integrations"),
                     };
-                    let integration_picker = egui::ComboBox::from_id_salt("workspace-integrations")
+                    let integration_id = "workspace-integrations";
+                    let menu_state = ui.make_persistent_id("integration-menu-open");
+                    let was_open =
+                        ui.data_mut(|data| data.get_temp::<bool>(menu_state).unwrap_or_default());
+                    let escape = ui.input(|input| input.key_pressed(egui::Key::Escape));
+                    let integration_picker = egui::ComboBox::from_id_salt(integration_id)
                         .selected_text(integration)
                         .width(105.0)
                         .show_ui(ui, |ui| {
@@ -1109,7 +1114,9 @@ impl eframe::App for ArcDesktop {
                             }
                             false
                         });
-                    if integration_picker.inner == Some(true) {
+                    let open = integration_picker.inner.is_some();
+                    ui.data_mut(|data| data.insert_temp(menu_state, open));
+                    if integration_picker.inner == Some(true) || (was_open && escape) {
                         integration_picker.response.request_focus();
                     }
                     ui.ctx()
