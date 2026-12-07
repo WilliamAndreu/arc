@@ -137,6 +137,17 @@ def check_workspace(pid, assistant_receipt):
         )), None)
 
     check_frames(1)
+    click("Integrations")
+    click("Jira")
+    wait_for("the Jira view", lambda: any(
+        item.get_name() == "Jira issue" for item in descendants(application())
+    ))
+    click("Integrations: Jira")
+    click("Remote review")
+    wait_for("the selected remote review integration", lambda: any(
+        item.get_name() == "Integrations: Remote review" for item in descendants(application())
+    ))
+    click("Home")
     click("Trust repository")
     click("Trust and inspect")
     paths = adapter_paths(pid)

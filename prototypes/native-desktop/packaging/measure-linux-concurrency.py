@@ -139,7 +139,7 @@ def setup(root, package):
 
 def begin_sessions(ui, root_window, repositories):
     def select(index):
-        ui.click_at(772, 24)
+        ui.click_at(742, 24)
         time.sleep(0.18)
         ui.click_at(700, 56 + index * 31)
         time.sleep(0.25)

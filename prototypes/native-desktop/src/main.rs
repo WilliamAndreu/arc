@@ -1086,13 +1086,52 @@ impl eframe::App for ArcDesktop {
                     {
                         self.verification.refresh(&self.project, &self.workspace);
                     }
-                    ui.selectable_value(
-                        &mut self.view,
-                        WorkspaceView::RemoteReview,
-                        "Remote review",
-                    );
-                    ui.selectable_value(&mut self.view, WorkspaceView::Jira, "Jira");
                     ui.selectable_value(&mut self.view, WorkspaceView::Prometheus, "Prometheus");
+                    let integration = match self.view {
+                        WorkspaceView::RemoteReview => {
+                            RichText::new("Remote review").color(theme::FOCUS)
+                        }
+                        WorkspaceView::Jira => RichText::new("Jira").color(theme::FOCUS),
+                        _ => RichText::new("Integrations"),
+                    };
+                    let integration_id = "workspace-integrations";
+                    let menu_state = ui.make_persistent_id("integration-menu-open");
+                    let was_open =
+                        ui.data_mut(|data| data.get_temp::<bool>(menu_state).unwrap_or_default());
+                    let escape = ui.input(|input| input.key_pressed(egui::Key::Escape));
+                    let integration_picker = egui::ComboBox::from_id_salt(integration_id)
+                        .selected_text(integration)
+                        .width(105.0)
+                        .show_ui(ui, |ui| {
+                            for (view, label) in [
+                                (WorkspaceView::RemoteReview, "Remote review"),
+                                (WorkspaceView::Jira, "Jira"),
+                            ] {
+                                if ui.selectable_value(&mut self.view, view, label).clicked() {
+                                    ui.close();
+                                    return true;
+                                }
+                            }
+                            false
+                        });
+                    let open = integration_picker.inner.is_some();
+                    ui.data_mut(|data| data.insert_temp(menu_state, open));
+                    if integration_picker.inner == Some(true) || (was_open && escape) {
+                        integration_picker.response.request_focus();
+                    }
+                    ui.ctx()
+                        .accesskit_node_builder(integration_picker.response.id, |node| {
+                            node.set_label(match self.view {
+                                WorkspaceView::RemoteReview => "Integrations: Remote review",
+                                WorkspaceView::Jira => "Integrations: Jira",
+                                _ => "Integrations",
+                            });
+                        });
+                    if ui.max_rect().width() < 740.0 {
+                        ui.end_row();
+                    } else {
+                        ui.separator();
+                    }
                     let mut selected = None;
                     let project_name = self
                         .project
@@ -1332,18 +1371,23 @@ impl eframe::App for ArcDesktop {
                         .then_some(self.project.as_path());
                     self.decisions.show(ui, source, &self.workspace);
                 } else if self.view == WorkspaceView::Home {
-                    if let Some(key) = self.jira_issue.linked_key() {
-                        if ui.button(format!("Linked Jira issue · {key}")).clicked() {
-                            self.view = WorkspaceView::Jira;
-                        }
-                    }
-                    let target = home::show(
-                        ui,
-                        &self.repositories,
-                        self.activity.as_ref(),
-                        &mut self.calendar_selection,
-                        self.verification_attention.as_ref(),
-                    );
+                    let target = egui::ScrollArea::vertical()
+                        .id_salt("workspace-home")
+                        .show(ui, |ui| {
+                            if let Some(key) = self.jira_issue.linked_key() {
+                                if ui.button(format!("Linked Jira issue · {key}")).clicked() {
+                                    self.view = WorkspaceView::Jira;
+                                }
+                            }
+                            home::show(
+                                ui,
+                                &self.repositories,
+                                self.activity.as_ref(),
+                                &mut self.calendar_selection,
+                                self.verification_attention.as_ref(),
+                            )
+                        })
+                        .inner;
                     if let Some(repository) = target {
                         if self.select_repository(repository) {
                             self.view = WorkspaceView::Verification;
