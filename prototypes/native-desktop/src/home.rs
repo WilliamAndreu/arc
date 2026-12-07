@@ -30,7 +30,7 @@ pub fn show(
             action = Some(project_action);
         }
     };
-    if ui.available_width() >= 640.0 {
+    if ui.available_width() >= 720.0 {
         ui.columns(2, |columns| {
             projects(&mut columns[0]);
             show_activity(&mut columns[1], activity, selected);

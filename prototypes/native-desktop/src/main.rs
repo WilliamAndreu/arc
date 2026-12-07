@@ -87,6 +87,12 @@ enum DiskComparison {
     Unavailable(String),
 }
 
+struct HomeProjectRequest {
+    repository: PathBuf,
+    panel: FilePanel,
+    approved: bool,
+}
+
 #[derive(Default)]
 struct DialogFocus {
     previous: Option<egui::Id>,
@@ -155,7 +161,7 @@ struct ArcDesktop {
     trust_focus: DialogFocus,
     repository_status: Option<RepositoryStatus>,
     file_panel: Option<FilePanel>,
-    pending_home_panel: Option<(PathBuf, FilePanel)>,
+    pending_home_panel: Option<HomeProjectRequest>,
     changed_files: Option<Result<Arc<[ChangedFile]>, String>>,
     file_tree: Option<Result<Arc<FileTree>, String>>,
     terminal_focused: bool,
@@ -392,7 +398,7 @@ impl ArcDesktop {
         }
     }
 
-    fn update_workspace(&mut self) {
+    fn update_workspace(&mut self, context: &egui::Context) {
         while let Ok(event) = self.workspace.events.try_recv() {
             match event {
                 Ok(WorkspaceEvent::Loaded(repositories)) => {
@@ -415,6 +421,23 @@ impl ArcDesktop {
                     }
                 }
                 Ok(WorkspaceEvent::Inspected(status)) => {
+                    if self.pending_home_panel.as_ref().is_some_and(|request| {
+                        request.approved && request.repository == status.root
+                    }) {
+                        let request = self.pending_home_panel.take().unwrap();
+                        if self.view == WorkspaceView::Home
+                            && self.select_repository(request.repository)
+                        {
+                            self.trust_focus.pending_return = None;
+                            context.memory_mut(|memory| {
+                                if let Some(id) = memory.focused() {
+                                    memory.surrender_focus(id);
+                                }
+                            });
+                            self.view = WorkspaceView::Review;
+                            self.file_panel = Some(request.panel);
+                        }
+                    }
                     let newly_approved = self.approved_repositories.insert(status.root.clone());
                     if status.root == self.project {
                         self.repository_status = Some(status);
@@ -568,30 +591,20 @@ impl ArcDesktop {
                 ui.button("Trust and inspect").clicked().then_some(true)
             }).inner
         });
-        let mut opened_project = false;
+        let mut approved_home_request = false;
         if modal.inner == Some(true) {
-            let root = root.clone();
             self.message = self.workspace.approve(root.clone(), *attach).err();
-            if self.message.is_none() {
-                if let Some((repository, panel)) = self.pending_home_panel.take() {
-                    if repository == root && self.select_repository(repository) {
-                        self.view = WorkspaceView::Review;
-                        self.file_panel = Some(panel);
-                        opened_project = true;
-                    }
+            if !attach && self.message.is_none() {
+                if let Some(request) = &mut self.pending_home_panel {
+                    request.approved = true;
+                    approved_home_request = true;
                 }
             }
         }
         if modal.inner.is_some() || modal.should_close() {
             self.trust_candidate = None;
-            self.pending_home_panel = None;
-            if opened_project {
-                self.trust_focus.previous = None;
-                context.memory_mut(|memory| {
-                    if let Some(id) = memory.focused() {
-                        memory.surrender_focus(id);
-                    }
-                });
+            if !approved_home_request {
+                self.pending_home_panel = None;
             }
             self.trust_focus.restore(context);
         }
@@ -1057,9 +1070,9 @@ fn draw_changed_files(
 
 impl eframe::App for ArcDesktop {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.update_workspace();
-        self.background_diff.collect(&mut self.diff);
         let context = ui.ctx().clone();
+        self.update_workspace(&context);
+        self.background_diff.collect(&mut self.diff);
         if !self.confirm_close && self.trust_candidate.is_none() {
             self.trust_focus.restore_when_closed(&context);
             self.close_focus.restore_when_closed(&context);
@@ -1451,7 +1464,11 @@ impl eframe::App for ArcDesktop {
                                 self.message =
                                     self.workspace.request_trust(repository.clone()).err();
                                 self.pending_home_panel =
-                                    self.message.is_none().then_some((repository, panel));
+                                    self.message.is_none().then_some(HomeProjectRequest {
+                                        repository,
+                                        panel,
+                                        approved: false,
+                                    });
                             }
                         }
                         None => {}
