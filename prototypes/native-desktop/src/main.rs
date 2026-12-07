@@ -155,6 +155,7 @@ struct ArcDesktop {
     trust_focus: DialogFocus,
     repository_status: Option<RepositoryStatus>,
     file_panel: Option<FilePanel>,
+    pending_home_panel: Option<(PathBuf, FilePanel)>,
     changed_files: Option<Result<Arc<[ChangedFile]>, String>>,
     file_tree: Option<Result<Arc<FileTree>, String>>,
     terminal_focused: bool,
@@ -207,6 +208,7 @@ impl ArcDesktop {
             trust_focus: DialogFocus::default(),
             repository_status: None,
             file_panel: None,
+            pending_home_panel: None,
             changed_files: None,
             file_tree: None,
             terminal_focused: false,
@@ -507,7 +509,12 @@ impl ArcDesktop {
                         window.disk_loaded(id, result);
                     }
                 }
-                Err(message) => self.message = Some(message),
+                Err(message) => {
+                    if self.trust_candidate.is_none() {
+                        self.pending_home_panel = None;
+                    }
+                    self.message = Some(message);
+                }
             }
         }
     }
@@ -561,11 +568,31 @@ impl ArcDesktop {
                 ui.button("Trust and inspect").clicked().then_some(true)
             }).inner
         });
+        let mut opened_project = false;
         if modal.inner == Some(true) {
+            let root = root.clone();
             self.message = self.workspace.approve(root.clone(), *attach).err();
+            if self.message.is_none() {
+                if let Some((repository, panel)) = self.pending_home_panel.take() {
+                    if repository == root && self.select_repository(repository) {
+                        self.view = WorkspaceView::Review;
+                        self.file_panel = Some(panel);
+                        opened_project = true;
+                    }
+                }
+            }
         }
         if modal.inner.is_some() || modal.should_close() {
             self.trust_candidate = None;
+            self.pending_home_panel = None;
+            if opened_project {
+                self.trust_focus.previous = None;
+                context.memory_mut(|memory| {
+                    if let Some(id) = memory.focused() {
+                        memory.surrender_focus(id);
+                    }
+                });
+            }
             self.trust_focus.restore(context);
         }
     }
@@ -1371,7 +1398,7 @@ impl eframe::App for ArcDesktop {
                         .then_some(self.project.as_path());
                     self.decisions.show(ui, source, &self.workspace);
                 } else if self.view == WorkspaceView::Home {
-                    let target = egui::ScrollArea::vertical()
+                    let action = egui::ScrollArea::vertical()
                         .id_salt("workspace-home")
                         .show(ui, |ui| {
                             if let Some(key) = self.jira_issue.linked_key() {
@@ -1382,17 +1409,52 @@ impl eframe::App for ArcDesktop {
                             home::show(
                                 ui,
                                 &self.repositories,
+                                &self.project,
                                 self.activity.as_ref(),
                                 &mut self.calendar_selection,
                                 self.verification_attention.as_ref(),
                             )
                         })
                         .inner;
-                    if let Some(repository) = target {
-                        if self.select_repository(repository) {
-                            self.view = WorkspaceView::Verification;
-                            self.verification.refresh(&self.project, &self.workspace);
+                    match action {
+                        Some(home::Action::ViewCheck(repository)) => {
+                            if self.select_repository(repository) {
+                                self.view = WorkspaceView::Verification;
+                                self.verification.refresh(&self.project, &self.workspace);
+                            }
                         }
+                        Some(home::Action::OpenProject {
+                            repository,
+                            panel,
+                            trigger,
+                        }) => {
+                            if self.approved_repositories.contains(&repository) {
+                                let switching = repository != self.project;
+                                if self.select_repository(repository) {
+                                    ui.memory_mut(|memory| memory.surrender_focus(trigger));
+                                    self.view = WorkspaceView::Review;
+                                    self.file_panel = Some(panel);
+                                    self.refresh_file_panel(panel);
+                                    if switching {
+                                        self.message =
+                                            self.workspace.inspect(self.project.clone()).err();
+                                    }
+                                }
+                            } else if repository != self.project
+                                && self.document.as_ref().is_some_and(Document::dirty)
+                            {
+                                self.message = Some(
+                                    "Save your changes before switching repositories.".to_owned(),
+                                );
+                            } else {
+                                self.trust_focus.previous = Some(trigger);
+                                self.message =
+                                    self.workspace.request_trust(repository.clone()).err();
+                                self.pending_home_panel =
+                                    self.message.is_none().then_some((repository, panel));
+                            }
+                        }
+                        None => {}
                     }
                 } else if let Some(document) = &mut self.document {
                     let mut changed = false;
