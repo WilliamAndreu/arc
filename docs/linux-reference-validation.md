@@ -15,6 +15,15 @@ The driver runs on an isolated D-Bus session with a temporary runtime directory 
 
 ## Concurrent sessions
 
+Run the concurrent driver with Python 3.11 or newer, python-xlib, Git, `dpkg-deb`, `xdotool`, `xvfb-run`, and `xauth`.
+
+```sh
+/usr/bin/python3 prototypes/native-desktop/packaging/measure-linux-concurrency.py \
+  /absolute/path/to/arc-preview_0.1.0_amd64.deb > arc-concurrency.json
+```
+
+The driver starts a private 1280 × 800 Xvfb display and requests Mesa software rendering. It uses the preview layout at its default window sizes, so changed control positions or text scaling may require adjusting the fixture. The report includes raw timings, RSS samples, and line counts. Record the machine and resource limits separately. Keep native-compositor measurements separate from this benchmark.
+
 Use four local shell sessions across two project windows. In three background shells, produce a fixed-size line and increment a fixture counter every 50 ms. Leave one foreground shell ready to echo input. Confirm that the counters advance throughout the latency and memory samples.
 
 | Scenario | Evidence to record |
