@@ -131,3 +131,19 @@ Filesystem caches were warm. The elapsed times include AT-SPI polling and, for t
 The [concurrent driver](linux-reference-validation.md#concurrent-sessions) ran the same Debian package as the repeatable startup probe on a private software-rendered Xvfb display. The scope used two logical CPUs on distinct physical cores, a 4 GiB cgroup memory limit, and disabled swap.
 
 Across 25 trials per interaction, p95 was 30.0 ms for terminal echo and 17.7 ms for switching panes. During 13 samples across the following minute, Arc RSS ranged from 120.07 to 120.09 MiB and the combined Arc and four-shell RSS ranged from 128.36 to 128.38 MiB. The three background counters each advanced by at least 1,118 lines. The native project window closed, its shell PID remained present along with the other three sessions, and all background counters continued to advance. This is X11 process-memory and output evidence. Native-compositor performance and renderer resource reclamation remain separate measurements.
+
+## Designated reference host
+
+The development machine is Arc's physical Linux reference. It runs Ubuntu 26.04.1 LTS with Linux 7.3.0-4-t2-resolute, an Intel Core i5-1038NG7, and approximately 15 GiB of RAM. The native run retained the normal desktop and all eight logical CPUs. The constrained run uses two logical CPUs on distinct physical cores, a 4 GiB process limit, and disabled swap.
+
+The preview rebuilt from `7add05e` had SHA-256 `cf672592ae66bad10b534d55937234fe6f3020eb5605a18f7395b8635ee9d90f`. Ten fresh processes on the host's Wayland desktop with warm filesystem caches produced these results.
+
+| Measurement | Median | Range |
+| --- | ---: | ---: |
+| Home trust control | 107.2 ms | 106.3–117.5 ms |
+| Secondary project window close control, including scripted trust and opening | 544.3 ms | 519.1–682.5 ms |
+| Arc RSS one second after closing the secondary window | 91.9 MiB | 91.8–92.1 MiB |
+
+These measurements establish a baseline on the designated machine before commercial UI and UX work. Cold-filesystem startup and verification of the final design build remain pending.
+
+The same preview ran the complete four-shell workload on the reference host in the constrained Xvfb configuration. The 25 typing samples gave a 25.6 ms p95, and the 25 pane switches gave a 17.4 ms p95. Across 13 memory samples in one minute, Arc RSS stayed near 120.1 MiB and combined Arc and four-shell RSS stayed near 128.3 MiB. Each background shell produced 1,123 lines. The secondary window closed while all four shells survived and the background counters kept advancing. These results cover the Xvfb workload on the reference host. Native Wayland concurrent latency and renderer reclamation are still unmeasured.
