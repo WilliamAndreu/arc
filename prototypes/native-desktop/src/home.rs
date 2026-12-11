@@ -1,5 +1,5 @@
 use arc_workspace::storage::SavedVerification;
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, RichText};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -147,17 +147,14 @@ fn show_activity(usage: &mut egui::Ui, activity: Option<&[u32; 84]>, selected: &
                             let description =
                                 format!("{days_ago} days ago, {count} assistant sessions");
                             let fill = match count {
-                                0 => Color32::from_rgb(42, 46, 51),
-                                1 => Color32::from_rgb(53, 99, 87),
-                                2..=4 => Color32::from_rgb(77, 148, 128),
-                                _ => Color32::from_rgb(138, 197, 177),
+                                0 => crate::theme::ACTIVITY[0],
+                                1 => crate::theme::ACTIVITY[1],
+                                2..=4 => crate::theme::ACTIVITY[2],
+                                _ => crate::theme::ACTIVITY[3],
                             };
                             let mut day = egui::Button::new(RichText::new("").size(1.0)).fill(fill);
                             if index == *selected {
-                                day = day.stroke(egui::Stroke::new(
-                                    1.0_f32,
-                                    Color32::from_rgb(188, 211, 224),
-                                ));
+                                day = day.stroke(egui::Stroke::new(1.0_f32, crate::theme::FOCUS));
                             }
                             let response = ui.add_sized([16.0, 16.0], day);
                             response.widget_info(|| {

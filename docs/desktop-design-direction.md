@@ -2,6 +2,18 @@
 
 The final design phase brings Arc's native desktop workspace to a commercial product standard. Arc's primary navigation is the work item, with a persistent link to its projects, sessions, decisions, and review evidence. Validate the design in the native Rust application after the functional milestones.
 
+## Visual direction
+
+Arc uses a dark graphite workspace with slate surfaces and a periwinkle accent for navigation, selection and keyboard focus. Neutral panels establish depth through distinct surface values and a single border. Primary and secondary text have separate contrast levels. Green, amber and coral indicate positive, warning and negative outcomes, with visible labels carrying the meaning. The native theme in `prototypes/native-desktop/src/theme.rs` owns these colors and the base control spacing. Use proportional type for navigation and reading, and monospace for code, terminal output and identifiers.
+
+## Delivery order
+
+1. Establish the shared theme and apply it to the existing workspace. Review its interaction states at regular and minimum Linux window sizes.
+2. Define the information architecture and map the principal journeys before redesigning screens. Specify the entry point, primary action, back path and restored selection and focus for each journey.
+3. Build the resulting screens and reusable components with the shared theme. Validate keyboard navigation, assistive technology, compact layouts and reduced motion as part of each screen.
+
+The primary journey begins in Home, continues into a work item and its repository or active session, then moves through an approval, diff and verification as needed. Home should provide a return path across projects. Within a work item, opening a file or reviewing a diff should preserve the session and selected project. The run tree and associated agent views belong in this journey, with recorded state and actions placed where the user can act on them.
+
 ## Desktop workflow references
 
 | Reference | Arc workflow to prototype |
