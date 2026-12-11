@@ -31,7 +31,7 @@ use arc_workspace::storage::SavedVerification;
 use assistant_status::AssistantStatus;
 use decisions::Decisions;
 use document::Document;
-use eframe::egui::{self, Color32, RichText, TextEdit};
+use eframe::egui::{self, RichText, TextEdit};
 use file_tree::FileTree;
 use find::FindInFile;
 use github_review::RemoteReview;
@@ -353,7 +353,7 @@ impl ArcDesktop {
             ui.heading(title);
             ui.label("Save your changes before closing Arc?");
             if let Some(message) = &self.message {
-                ui.colored_label(Color32::from_rgb(247, 170, 141), message);
+                ui.colored_label(theme::WARNING, message);
             }
             ui.horizontal(|ui| {
                 let cancel = ui.button("Cancel");
@@ -1371,7 +1371,7 @@ impl eframe::App for ArcDesktop {
                     );
                 });
                 if let Some(message) = &self.message {
-                    ui.colored_label(Color32::from_rgb(247, 170, 141), message);
+                    ui.colored_label(theme::WARNING, message);
                 }
                 ui.add_space(5.0);
             });

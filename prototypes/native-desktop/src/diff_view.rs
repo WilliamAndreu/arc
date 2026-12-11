@@ -1,4 +1,4 @@
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, RichText};
 use similar::ChangeTag;
 use std::path::Path;
 
@@ -128,9 +128,9 @@ fn compact_rows(diff: &[Line]) -> Vec<Row<'_>> {
 
 fn draw_line(ui: &mut egui::Ui, (tag, text): &Line) {
     let (prefix, color) = match tag {
-        ChangeTag::Delete => ("Removed:", Color32::from_rgb(249, 166, 161)),
-        ChangeTag::Insert => ("Added:", Color32::from_rgb(151, 224, 182)),
-        ChangeTag::Equal => ("", Color32::from_gray(175)),
+        ChangeTag::Delete => ("Removed:", crate::theme::NEGATIVE),
+        ChangeTag::Insert => ("Added:", crate::theme::POSITIVE),
+        ChangeTag::Equal => ("", crate::theme::TEXT_MUTED),
     };
     let line = text.trim_end_matches(['\r', '\n']);
     ui.label(
